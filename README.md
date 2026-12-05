@@ -3,7 +3,7 @@
 **Yubi Engineering Campus Challenge, Problem 1.** A deterministic, high-throughput engine that values fixed-rate bonds from term sheets and market data. It handles seven day-count conventions, real cash-flow schedules (stubs, end-of-month, holidays), clean/dirty prices, yields, risk, curve fair value and price elasticity of demand. Every valuation is verified before it is released and carries a reproducibility hash.
 
 ```
-make run      # build the image, generate 100k valuation requests, value, verify, report (~45 s on 2 vCPU)
+make run      # build the image, generate 100k valuation requests, value, verify, report (~38 s on 2 vCPU, plus image build)
 ```
 
 **What makes it trustworthy:**
@@ -12,7 +12,7 @@ make run      # build the image, generate 100k valuation requests, value, verify
 - **Seven day-count conventions with exact parity** to QuantLib: 0.0 difference on 130,000 random date pairs each.
 - **Every result is checked** by invariants V1–V7. A result that fails is withheld, never returned.
 - **No silent guessing.** Ambiguous conventions, stale market data, unreachable prices and curve extrapolation are all refused explicitly, with a reason.
-- **Measured, reproducible runs.** 100k valuations in about 37 s; output is byte-identical for any worker count; QuantLib parity and a deterministic re-check run on every batch.
+- **Measured, reproducible runs.** 100k valuations in about 32–34 s (38 s including data generation); output is byte-identical for any worker count; QuantLib parity and a deterministic re-check run on every batch.
 - **Tests:** 121 tests at 95% coverage (unit, golden, property-based, metamorphic, differential, system and fault-injection). ruff and mypy are clean.
 
 ## Run it

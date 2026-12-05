@@ -218,7 +218,8 @@ def _account(br: BatchResult, s: dict, raw: dict | None, res: dict | None, reche
             recheck.append((raw, s["hash"]))
         if len(parity_pairs) < PARITY_SAMPLE:
             parity_pairs.append((raw, res))
-        if br.showcase is None and s["curve"] == "OK" and s["solver"] == "newton":
+        near_market = s["spread"] is not None and abs(s["spread"]) < 50  # a representative example, not an outlier
+        if br.showcase is None and s["curve"] == "OK" and s["solver"] == "newton" and near_market:
             br.showcase = (raw, res)
 
 
