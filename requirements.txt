@@ -1,0 +1,13 @@
+# Fully pinned, including transitive dependencies (installed with --no-deps, then `pip check`).
+# Runtime: numpy, scipy. QuantLib is used only as an independent reference for the parity
+# check (R6); the pricing engine does not import it.
+hypothesis==6.170.29
+iniconfig==2.3.1
+numpy==2.5.3
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.1.1
+QuantLib==1.44
+scipy==1.18.1
+sortedcontainers==2.4.0

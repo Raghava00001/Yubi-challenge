@@ -1,0 +1,29 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install --no-deps -r requirements.txt && pip check && pip install -r requirements-dev.txt
+      - name: Lint
+        run: ruff check src tests benchmarks && ruff format --check src tests benchmarks
+      - name: Types
+        run: mypy
+      - name: Tests with coverage
+        run: python -m pytest --cov=src --cov-report=term --cov-fail-under=90
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t caven-bond .
+      - name: Test suite inside the image
+        run: docker run --rm --entrypoint python caven-bond -m pytest
+      - name: One-command run, 100k valuations (must finish < 3 min)
+        run: timeout 180 make run
+      - name: Run must report all invariants holding
+        run: python3 -c "import json,sys; r=json.load(open('out/report.json')); print(r['run_invariants']); sys.exit(0 if r['run_ok'] else 1)"

@@ -1,0 +1,99 @@
+"""Cash-flow schedule generation.
+
+Accrual dates are generated *backward from maturity* in whole coupon periods
+(each date is maturity - k x tenor, computed from maturity every time so month-end
+clamping never drifts). If issue does not fall on the grid, the first coupon is a
+short front stub. Accrual dates stay unadjusted; payment dates are rolled with the
+payment calendar and convention. This is the most common convention for fixed-rate
+government and corporate bonds.
+
+Each coupon carries its ICMA reference period. For a regular coupon that is its own
+accrual period; for the front stub it is the notional full period ending on the
+first coupon date (needed by ACT/ACT ICMA, harmless for the others).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from functools import lru_cache
+
+from .dates import add_months, is_month_end
+from .daycount import year_fraction
+from .instrument import BondSpec
+
+
+@dataclass(frozen=True, slots=True)
+class CashFlow:
+    accrual_start: date | None  # None for the redemption flow
+    accrual_end: date | None
+    payment_date: date
+    amount: float
+    ref_start: date | None
+    ref_end: date | None
+    kind: str  # "coupon" | "redemption"
+
+    @property
+    def is_coupon(self) -> bool:
+        return self.kind == "coupon"
+
+
+def accrual_dates(bond: BondSpec) -> tuple[list[date], bool]:
+    """Return (dates from issue to maturity, first_period_regular)."""
+    eom = bond.end_of_month and is_month_end(bond.maturity_date)
+    dates = [bond.maturity_date]
+    k = 1
+    while True:
+        d = add_months(bond.maturity_date, -k * bond.tenor_months, end_of_month=eom)
+        if d < bond.issue_date:
+            break
+        if d != dates[-1]:
+            dates.append(d)
+        k += 1
+    regular_first = dates[-1] == bond.issue_date
+    if not regular_first:
+        dates.append(bond.issue_date)  # short front stub
+    dates.reverse()
+    return dates, regular_first
+
+
+@lru_cache(maxsize=8192)
+def cash_flows(bond: BondSpec) -> tuple[CashFlow, ...]:
+    """All contractual flows, ordered by payment date. Cached: schedules are pure functions of the spec."""
+    dates, regular_first = accrual_dates(bond)
+    flows: list[CashFlow] = []
+    for i in range(1, len(dates)):
+        start, end = dates[i - 1], dates[i]
+        if i == 1 and not regular_first:
+            # notional full period ending on the first coupon date; honours the EOM rule
+            ref_start, ref_end = add_months(end, -bond.tenor_months, bond.end_of_month), end
+        else:
+            ref_start, ref_end = start, end
+        amount = bond.face * bond.coupon_rate * year_fraction(bond.day_count, start, end, ref_start, ref_end)
+        pay = bond.calendar.adjust(end, bond.payment_convention)
+        flows.append(CashFlow(start, end, pay, amount, ref_start, ref_end, "coupon"))
+    redemption_pay = bond.calendar.adjust(bond.maturity_date, bond.payment_convention)
+    flows.append(CashFlow(None, None, redemption_pay, bond.face * bond.redemption_pct / 100.0, None, None, "redemption"))
+    return tuple(flows)
+
+
+def settlement_date(bond: BondSpec, trade_date: date) -> date:
+    return bond.calendar.advance_business_days(trade_date, bond.settlement_days)
+
+
+def accrued_amount(bond: BondSpec, settle: date) -> float:
+    """Accrued interest at settlement on the coupon that pays next (0 before its accrual starts)."""
+    flows = cash_flows(bond)
+    nxt = next((cf for cf in flows if cf.payment_date > settle), None)
+    if nxt is None:
+        return 0.0
+    total = 0.0
+    for cf in flows:
+        if cf.payment_date != nxt.payment_date or not cf.is_coupon:
+            continue
+        assert cf.accrual_start is not None and cf.accrual_end is not None
+        if settle <= cf.accrual_start or settle > cf.payment_date:
+            continue
+        end = min(settle, cf.accrual_end)
+        total += bond.face * bond.coupon_rate * year_fraction(bond.day_count, cf.accrual_start, end, cf.ref_start, cf.ref_end)
+    return total

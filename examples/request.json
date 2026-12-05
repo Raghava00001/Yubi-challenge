@@ -1,0 +1,24 @@
+{
+  "request_id": "EXAMPLE-1",
+  "trade_date": "2026-12-04",
+  "quote": {
+    "type": "clean_price",
+    "value": 98.75
+  },
+  "bond": {
+    "bond_id": "GSEC-7.18-2034",
+    "face": 100,
+    "coupon_rate": 0.0718,
+    "frequency": 2,
+    "issue_date": "2024-07-22",
+    "maturity_date": "2034-07-22",
+    "day_count": "30/360 BB",
+    "payment_convention": "Following",
+    "end_of_month": false,
+    "settlement_days": 1,
+    "holidays": [
+      "2026-12-25",
+      "2027-01-26"
+    ]
+  }
+}

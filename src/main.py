@@ -1,0 +1,195 @@
+"""CAVEN command line.
+
+    python -m src.main run                      # generate data, value 100k requests, verify, report
+    python -m src.main run --requests 20000 --seed 7
+    python -m src.main evaluate --requests r.jsonl --market-dir m/ --valuation-time 2026-12-04T18:00:00+05:30
+    python -m src.main price examples/request.json   # one bond, full calculation trace
+    python -m src.main elasticity examples/demand_history.json
+
+Exit codes: 0 ok · 1 a run invariant failed · 2 invalid input / configuration.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+
+from .analytics.elasticity import demand_scenario, estimate_elasticity
+from .app import generator, report
+from .app.explain import explain
+from .app.pipeline import iter_lines, run_batch
+from .app.valuation import ENGINE_VERSION, EngineConfig, value_request
+from .market.providers import key_from_env, resolve_market_data
+
+
+def _elasticity(history: dict, seed: int, reps: int = 500) -> dict:
+    segs = {}
+    for seg, d in history.items():
+        est = estimate_elasticity(d["price"], d["quantity"], [[b] for b in d.get("benchmark_yield", [])] or None)
+        sc = demand_scenario(est, -0.5)
+        segs[seg] = {"status": est.status, "reason": est.reason, "n": est.n, "elasticity": est.elasticity,
+                     "ci95": est.ci95, "std_error": est.std_error, "p_value": est.p_value, "r_squared": est.r_squared,
+                     "true_elasticity": d.get("true_elasticity"),
+                     "scenario_minus_half_pct": sc.demand_change_pct if sc else None}  # fmt: skip
+    if reps <= 0:
+        return {"segments": segs, "validation": None}
+    # statistical validation: does the 95% CI really cover the truth 95% of the time?
+    rng = np.random.default_rng(seed)
+    cover, bias, true_e = 0, [], -6.0
+    for _ in range(reps):
+        p = 100 * np.exp(rng.normal(0, 0.015, 120))
+        bench = rng.normal(0.068, 0.004, 120)
+        q = np.exp(
+            12 + true_e * np.log(p / 100) - 25 * (bench - 0.068) + rng.normal(0, 1, 120) * 0.04 * (1 + 4 * abs(np.log(p / 100)))
+        )
+        est = estimate_elasticity(p.tolist(), q.tolist(), [[b] for b in bench])
+        if est.ci95:
+            cover += est.ci95[0] <= true_e <= est.ci95[1]
+            bias.append(est.elasticity - true_e)  # type: ignore[operator]
+    return {"segments": segs, "validation": {"replications": reps, "true_elasticity": true_e,
+                                             "coverage": cover / reps, "mean_bias": float(np.mean(bias))}}  # fmt: skip
+
+
+def _market(market_dir: Path, valuation_time: datetime, max_age_h: float) -> tuple:
+    md = resolve_market_data(
+        [("primary", market_dir / "primary.json"), ("secondary", market_dir / "secondary.json")],
+        valuation_time, timedelta(hours=max_age_h), cache=market_dir / "cache" / "last_good.json", key=key_from_env(),
+    )  # fmt: skip
+    info = {"state": md.state, "events": md.events, "age_hours": md.age_hours,
+            "snapshot_id": md.snapshot.snapshot_id if md.snapshot else None,
+            "as_of": md.snapshot.as_of.isoformat() if md.snapshot else None,
+            "sha256": md.snapshot.content_sha256 if md.snapshot else None,
+            "signed": key_from_env() is not None}  # fmt: skip
+    return md, info
+
+
+def _evaluate(requests: Path, market_dir: Path, vt: datetime, max_age: float, out: Path, workers: int,
+              allow_stale: bool, history: dict, seed: int) -> int:  # fmt: skip
+    t0 = time.perf_counter()
+    md, minfo = _market(market_dir, vt, max_age)
+    cfg = EngineConfig(allow_stale=allow_stale)
+    br = run_batch(iter_lines(requests), out, md, cfg, workers)
+    m = report.metrics(br)
+    el = _elasticity(history, seed)
+    showcase = None
+    if br.showcase:
+        raw, res = br.showcase
+        showcase = {"request": raw, "result": res, "explain": explain(raw, res)}
+    meta = {"engine": ENGINE_VERSION, "requests_file": str(requests), "valuation_time": vt.isoformat(), "workers": workers,
+            "python": sys.version.split()[0], "cpus": os.cpu_count(), "wall_s": round(time.perf_counter() - t0, 2)}  # fmt: skip
+    report.write(out, br, m, meta, minfo, el, showcase)
+    _summary(br, m, minfo, el, out, meta)
+    return 0 if br.ok else 1
+
+
+def _summary(br, m: dict, minfo: dict, el: dict, out: Path, meta: dict) -> None:
+    print("\n=== CAVEN bond valuation run ===")
+    print(f"requests {m['requests']:,} | " + " ".join(f"{k}={v:,}" for k, v in sorted(m["status"].items())))
+    print(f"throughput {m['throughput_per_s']:,}/s | latency p50 {m['latency_us']['p50']:.0f}us "
+          f"p99 {m['latency_us']['p99']:.0f}us | wall {meta['wall_s']}s")  # fmt: skip
+    print(f"market data: {minfo['state']} ({minfo['snapshot_id']}) events={minfo['events'] or 'none'}")
+    p = br.parity
+    if p.get("status") in ("OK", "FAIL"):
+        print(
+            f"QuantLib parity ({p['status']}, n={p['sample']}): "
+            + ", ".join(f"{k} {v:.1e}" for k, v in p["max_abs_diff"].items())
+        )
+    else:
+        print(f"QuantLib parity: {p.get('status')} ({p.get('reason')})")
+    v = el["validation"] or {"coverage": 0, "replications": 0, "mean_bias": 0}
+    print(
+        f"elasticity CI95 coverage {100 * v['coverage']:.1f}% over {v['replications']} simulations (bias {v['mean_bias']:+.4f})"
+    )
+    print("run invariants: " + ("ALL HOLD " if br.ok else "FAILED ") + " ".join(f"[{k}: {s}]" for k, s in br.invariants.items()))
+    for err in br.errors[:10]:
+        print("  - " + err)
+    for d in br.degraded:
+        print("  DEGRADED: " + d)
+    print(f"outputs: {out}/dashboard.html, report.json, valuations.jsonl")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="caven")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def common(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--out", type=Path, default=Path("out"))
+        p.add_argument("--workers", type=int, default=os.cpu_count() or 1)
+        p.add_argument("--max-age-hours", type=float, default=24.0)
+        p.add_argument("--allow-stale", action="store_true", help="value against stale market data (results are stamped)")
+        p.add_argument("--seed", type=int, default=42)
+
+    r = sub.add_parser("run", help="generate synthetic data, then evaluate it")
+    r.add_argument("--requests", type=int, default=100_000)
+    r.add_argument("--valuation-date", default="2026-12-04")
+    r.add_argument("--data", type=Path, default=Path("data"))
+    common(r)
+
+    e = sub.add_parser("evaluate", help="value an existing requests file")
+    e.add_argument("--requests", type=Path, required=True, help="JSONL file, or - for stdin")
+    e.add_argument("--market-dir", type=Path, required=True)
+    e.add_argument("--valuation-time", required=True, help="ISO timestamp with offset; freshness is measured from it")
+    e.add_argument("--demand-history", type=Path, default=None)
+    common(e)
+
+    p = sub.add_parser("price", help="value one request and print the full calculation trace")
+    p.add_argument("request", type=Path)
+
+    el = sub.add_parser("elasticity", help="estimate demand elasticity from a history file")
+    el.add_argument("history", type=Path)
+
+    a = ap.parse_args(argv)
+    if a.cmd == "price":
+        try:
+            raw = json.loads(a.request.read_text())
+        except (OSError, ValueError) as ex:
+            print(f"cannot read request: {ex}", file=sys.stderr)
+            return 2
+        res = value_request(raw, None)
+        out = {"result": res}
+        if res["status"] == "OK":
+            out["trace"] = explain(raw, res)
+        print(json.dumps(out, indent=2, default=str))
+        return 0 if res["status"] == "OK" else 2
+    if a.cmd == "elasticity":
+        try:
+            hist = json.loads(a.history.read_text())
+        except (OSError, ValueError) as ex:
+            print(f"cannot read history: {ex}", file=sys.stderr)
+            return 2
+        print(json.dumps(_elasticity(hist, 0, reps=0)["segments"], indent=2, default=str))
+        return 0
+    if a.cmd == "run":
+        try:
+            vd = date.fromisoformat(a.valuation_date)
+        except ValueError:
+            print("invalid --valuation-date", file=sys.stderr)
+            return 2
+        t = time.perf_counter()
+        req = generator.write_requests(a.data / "requests.jsonl", a.requests, a.seed, vd)
+        generator.write_market(a.data / "market", vd, a.seed, key_from_env())
+        hist = generator.demand_history(a.seed)
+        (a.data / "demand_history.json").write_text(json.dumps(hist))
+        print(f"generated {a.requests:,} requests, market snapshots and demand history in {time.perf_counter() - t:.1f}s")
+        vt = datetime(vd.year, vd.month, vd.day, 18, 0, tzinfo=generator.IST)
+        return _evaluate(req, a.data / "market", vt, a.max_age_hours, a.out, a.workers, a.allow_stale, hist, a.seed)
+    try:
+        vt = datetime.fromisoformat(a.valuation_time)
+        if vt.tzinfo is None:
+            raise ValueError
+    except ValueError:
+        print("--valuation-time must be ISO 8601 with a UTC offset", file=sys.stderr)
+        return 2
+    hist = json.loads(a.demand_history.read_text()) if a.demand_history else {}
+    return _evaluate(a.requests, a.market_dir, vt, a.max_age_hours, a.out, a.workers, a.allow_stale, hist, a.seed)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
