@@ -1,0 +1,57 @@
+{
+  "env": {
+    "python": "3.13.18",
+    "cpus": 2,
+    "machine": "x86_64"
+  },
+  "runs": [
+    {
+      "requests": 10000,
+      "wall_s": 3.83,
+      "ok": true,
+      "priced": 9768,
+      "throughput": 2610.4,
+      "p50_us": 343.0,
+      "p99_us": 3311.1500000000033,
+      "parent_peak_mb": 116,
+      "worker_peak_mb": 120,
+      "workers": 2
+    },
+    {
+      "requests": 100000,
+      "wall_s": 63.66,
+      "ok": true,
+      "priced": 97684,
+      "throughput": 1570.9,
+      "p50_us": 343.0,
+      "p99_us": 3324.0,
+      "parent_peak_mb": 365,
+      "worker_peak_mb": 0,
+      "workers": 1
+    },
+    {
+      "requests": 100000,
+      "wall_s": 31.72,
+      "ok": true,
+      "priced": 97684,
+      "throughput": 3152.1,
+      "p50_us": 333.0,
+      "p99_us": 3150.0099999999948,
+      "parent_peak_mb": 179,
+      "worker_peak_mb": 251,
+      "workers": 2
+    },
+    {
+      "requests": 1000000,
+      "wall_s": 364.71,
+      "ok": true,
+      "priced": 976607,
+      "throughput": 2741.9,
+      "p50_us": 357.0,
+      "p99_us": 4439.0,
+      "parent_peak_mb": 348,
+      "worker_peak_mb": 262,
+      "workers": 2
+    }
+  ]
+}
