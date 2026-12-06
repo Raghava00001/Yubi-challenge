@@ -2,12 +2,12 @@
 
 Concurrency: each valuation is a pure function of (request, market snapshot, config),
 so windows of requests are split into chunks and valued in a process pool with no
-shared mutable state. `Executor.map` returns chunks in order, and the single parent
-process does everything order-sensitive: duplicate detection, writing, statistics.
-Output is identical for any worker count or window size.
+shared mutable state. The pool (`workers.SafePool`) returns chunks in order, and the
+single parent does everything order-sensitive: duplicate detection, writing, statistics.
+Results are identical for any worker count or window size (only measured latency differs).
 
-Fallbacks: if a worker process dies, the window is retried on a fresh pool, then
-valued in-process. An unexpected exception on one request becomes a REJECTED
+Fallbacks: if a worker process dies (even mid-message) or stalls, its chunk is re-run on
+a fresh worker, then in-process. An unexpected exception on one request becomes a REJECTED
 record, never a lost one.
 
 Run-level invariants (exit code 1 if any fails):
@@ -30,8 +30,6 @@ import os
 import time
 from collections import Counter
 from collections.abc import Iterable, Iterator
-from concurrent.futures import ProcessPoolExecutor
-from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
@@ -43,6 +41,7 @@ from ..market.providers import MarketData
 from ..pricing.kernel import flow_times
 from ..verify import parity
 from .valuation import DEFAULT_CONFIG, EngineConfig, value_request
+from .workers import SafePool
 
 CHUNK = 250
 DEFAULT_WINDOW = 20_000
@@ -74,6 +73,11 @@ def _one(line: str) -> tuple[dict, dict | None]:
         res = {"request_id": None, "status": "REJECTED", "reason": f"internal error: {type(e).__name__}"}
     res["latency_us"] = (time.perf_counter_ns() - t) // 1000
     return res, raw if isinstance(raw, dict) else None
+
+
+def _chunk_fn() -> Any:
+    """Looked up at call time (not bound at import) so tests can substitute `_chunk`."""
+    return _chunk
 
 
 def _sampled(idx: int) -> bool:
@@ -142,6 +146,7 @@ def run_batch(
     cfg: EngineConfig = DEFAULT_CONFIG,
     workers: int | None = None,
     window: int = DEFAULT_WINDOW,
+    chunk_timeout: float = 60.0,
 ) -> BatchResult:
     workers = max(1, workers or os.cpu_count() or 1)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -149,24 +154,16 @@ def run_batch(
     ctx = mp.get_context("fork") if "fork" in mp.get_all_start_methods() else mp.get_context()
     _init(market, cfg)
 
-    def new_pool() -> ProcessPoolExecutor:
-        return ProcessPoolExecutor(workers, mp_context=ctx, initializer=_init, initargs=(market, cfg))
-
-    pool: ProcessPoolExecutor | None = new_pool() if workers > 1 else None
+    pool = SafePool(workers, ctx, _init, (market, cfg), _chunk_fn, _chunk_fn, chunk_timeout) if workers > 1 else None
 
     def detect(win: list[tuple[int, str]]) -> list[list[tuple]]:
-        nonlocal pool
         chunks = [win[i : i + CHUNK] for i in range(0, len(win), CHUNK)]
-        for attempt in (1, 2):
-            if pool is None:
-                break
-            try:
-                return list(pool.map(_chunk, chunks))
-            except BrokenProcessPool:
-                pool.shutdown(wait=True, cancel_futures=True)  # join before re-forking
-                br.degraded.append(f"worker pool crashed at line {win[0][0]}; " + ("retried" if attempt == 1 else "serial"))
-                pool = new_pool() if attempt == 1 else None
-        return [_chunk(c) for c in chunks]
+        if pool is None:
+            return [_chunk(c) for c in chunks]
+        out = pool.map(chunks, label=lambda c: f"lines {chunks[c][0][0]}-{chunks[c][-1][0]}")
+        br.degraded.extend(pool.events)
+        pool.events.clear()
+        return out
 
     seen: set[str] = set()
     out_h, digest_h = hashlib.sha256(), hashlib.sha256()
@@ -202,9 +199,14 @@ def run_batch(
                         out_h.update(text.encode() + b"\n")
                         key = summ.get("hash") or summ.get("reason")
                         digest_h.update(f"{idx}\t{rid}\t{summ['status']}\t{key}\n".encode())
+    except BaseException:
+        if pool is not None:
+            pool.close(kill=True)  # never message a worker that may be blocked mid-send
+            pool = None
+        raise
     finally:
         if pool is not None:
-            pool.shutdown(wait=True)
+            pool.close()
     br.timings["value_s"] = time.perf_counter() - t0
     br.output_sha256, br.results_digest = out_h.hexdigest(), digest_h.hexdigest()
     _run_invariants(br, expect_next, recheck, parity_pairs, market, cfg)
@@ -267,10 +269,6 @@ def _run_invariants(br: BatchResult, n_out: int, recheck: list, parity_pairs: li
         br.parity = {"status": "OK" if ok else "FAIL", "sample": len(parity_pairs), "tolerance": PARITY_TOL,
                      "max_abs_diff": worst}  # fmt: skip
     br.timings["parity_s"] = time.perf_counter() - t
-
-
-def write_json(path: Path, obj: Any) -> None:
-    path.write_text(json.dumps(obj, indent=2, default=str))
 
 
 def iter_lines(path: Path | str) -> Iterator[str]:

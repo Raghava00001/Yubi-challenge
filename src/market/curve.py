@@ -58,9 +58,6 @@ class ZeroCurve:
         t = self.time(d)
         return math.exp(-self.zero_rate(t) * t)
 
-    def shifted(self, bp: float) -> ZeroCurve:
-        return ZeroCurve(self.valuation_date, self.times, tuple(r + bp * 1e-4 for r in self.rates))
-
 
 @dataclass(frozen=True)
 class MarketSnapshot:

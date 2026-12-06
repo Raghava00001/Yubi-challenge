@@ -47,3 +47,10 @@ def test_presentation_rounding_is_bankers_on_exact_value():
     # exactly representable ties round to even
     assert K.present(2.5, 0) == "2" and K.present(3.5, 0) == "4"
     assert K.present(0.125, 2) == "0.12" and K.present(0.375, 2) == "0.38"
+
+
+def test_dashboard_numbers_use_presentation_rounding():
+    from src.app.report import _f
+
+    assert _f(2.5, 0) == "2" and _f(3.5, 0) == "4"  # banker's rounding via kernel.present
+    assert _f(1234567.891, 2) == "1,234,567.89" and _f(None) == "–" and _f(float("nan")) == "nan"

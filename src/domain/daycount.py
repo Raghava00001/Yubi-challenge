@@ -136,7 +136,6 @@ REGISTRY: dict[str, YearFraction] = {
     "ACT/ACT ISDA": _actact_isda,
     "ACT/ACT ICMA": _actact_icma,
 }
-NEEDS_REFERENCE_PERIOD = {"ACT/ACT ICMA"}
 
 
 def resolve(name: str) -> YearFraction:

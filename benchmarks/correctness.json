@@ -1,0 +1,41 @@
+{
+  "day_counts": {
+    "30/360 BB": {
+      "pairs": 130000,
+      "max_abs_diff": 0.0
+    },
+    "30/360 US": {
+      "pairs": 130000,
+      "max_abs_diff": 0.0
+    },
+    "30E/360": {
+      "pairs": 130000,
+      "max_abs_diff": 0.0
+    },
+    "ACT/360": {
+      "pairs": 130000,
+      "max_abs_diff": 0.0
+    },
+    "ACT/365F": {
+      "pairs": 130000,
+      "max_abs_diff": 0.0
+    },
+    "ACT/ACT ICMA": {
+      "pairs": 130129,
+      "max_abs_diff": 0.0
+    },
+    "ACT/ACT ISDA": {
+      "pairs": 130000,
+      "max_abs_diff": 0.0
+    }
+  },
+  "solver": {
+    "cases": 5000,
+    "failures": 0,
+    "loosely_pinned_yields": 59,
+    "max_abs_diff_vs_quantlib_yield": 0.0036798297532424362,
+    "max_abs_diff_vs_quantlib_yield_well_conditioned": 1.7105067362521709e-10,
+    "ours_us_per_solve": 68.48645320004607,
+    "quantlib_us_per_solve": 123.23050840001883
+  }
+}

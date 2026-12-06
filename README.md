@@ -3,7 +3,7 @@
 **Yubi Engineering Campus Challenge, Problem 1.** A deterministic, high-throughput engine that values fixed-rate bonds from term sheets and market data. It handles seven day-count conventions, real cash-flow schedules (stubs, end-of-month, holidays), clean/dirty prices, yields, risk, curve fair value and price elasticity of demand. Every valuation is verified before it is released and carries a reproducibility hash.
 
 ```
-make run      # build the image, generate 100k valuation requests, value, verify, report (~34 s on 2 vCPU, plus image build)
+make run      # build the image, generate 100k valuation requests, value, verify, report (~35 s on 2 vCPU, plus image build)
 ```
 
 **What makes it trustworthy:**
@@ -13,9 +13,62 @@ make run      # build the image, generate 100k valuation requests, value, verify
 - **Every result is checked** by invariants V1–V7. A result that fails is withheld, never returned.
 - **No silent guessing.** Ambiguous conventions, stale market data, unreachable prices and curve extrapolation are all refused explicitly, with a reason.
 - **Record dates (ex-coupon periods)** as on UK gilts and Indian G-secs: the coupon leaves the buyer's flows and accrued turns negative, matched to QuantLib's `exCouponPeriod` across all 7 day counts and 4 frequencies.
-- **Measured, reproducible runs.** 100k valuations in about 31–32 s (34 s including data generation). Results are identical for any worker count (only the measured `latency_us` field differs), proven by a `results_digest` in `report.json`; `verify` re-hashes a run's files to detect later edits.
+- **Measured, reproducible runs.** 100k valuations in about 31–35 s on 2 vCPU (plus ~3 s data generation). Results are identical for any worker count (only the measured `latency_us` field differs), proven by a `results_digest` in `report.json`; `verify` re-hashes a run's files to detect later edits.
 - **Hostile input can't crash it.** A strict JSON parser refuses NaN, Infinity and integers over 15 digits; a 1,500-case fuzz test feeds mutated requests through the gateway and allows zero internal errors.
 - **Tests:** 178 tests at 95% coverage (unit, golden, property-based, metamorphic, differential, fuzz, system and fault-injection). ruff and mypy are clean.
+
+## How a request flows
+
+```
+ requests.jsonl / stdin                 market snapshots (primary, secondary, last-good cache)
+        │                                        │
+        ▼                                        ▼
+ infra/strict_json   NaN, Infinity, huge   market/providers   signature (HMAC), freshness vs
+        │            ints refused                │            valuation time, curve date; first
+        ▼                                        │            good source wins, every refusal logged
+ domain/instrument   term-sheet gateway:         │
+        │            missing or ambiguous        │
+        │            conventions -> REJECTED     │
+        ▼                                        ▼
+ domain/schedule     backward schedule, stubs, EOM, holidays, record dates
+        │
+        ▼
+ pricing/kernel ──► pricing/solver (Newton -> verified bisection -> NOT_CONVERGED)
+        │      └──► pricing/curve_pricing (fair value, rich/cheap spread; no extrapolation)
+        ▼
+ verify/invariants   V1–V7 on every result; a failure withholds the numbers
+        │
+        ▼
+ app/pipeline        windows of 20k lines -> app/workers (own pipes per worker, watchdog,
+        │            retry on a fresh worker, then in-process) -> results in input order
+        ▼
+ run checks R1–R6    exactly-once, unique ids, re-valuation from scratch, QuantLib sample
+        │
+        ▼
+ out/                valuations.jsonl · report.json (+ provenance hashes) · dashboard.html
+```
+
+The layer rules in this picture are enforced by `tests/unit/test_architecture.py`: `domain` imports no other layer, QuantLib is imported only by `verify/parity.py`, and there's no `eval`, bare `except` or stray `print`.
+
+## Every feature checked end to end
+
+`python benchmarks/e2e_scenarios.py` drives the real CLI the way an operator would (subprocesses, files on disk) and checks exit codes and `report.json`. Latest run: **17/17 pass**.
+
+| Scenario | What happens |
+|---|---|
+| One-command run with signed market data | exit 0, R1–R6 all hold |
+| Primary snapshot missing / tampered (HMAC fails) / NaN inside | refused with the reason logged; secondary used |
+| Primary and secondary both missing | last-good cache used |
+| Curve dated for another day | refused; DATA_UNAVAILABLE; yields still priced |
+| Data older than `--max-age-hours` | STALE_DATA: curve valuations refused; with `--allow-stale` priced and stamped STALE |
+| No market data at all | DATA_UNAVAILABLE; run completes, invariants hold |
+| Streaming from stdin | same `results_digest` as the file run |
+| Worker processes SIGKILLed 3 times mid-run | every line answered once; same `results_digest` as an undisturbed run |
+| Output edited after the run | `verify` exits 1 |
+| `price` on a bond; on an ex-coupon settlement; with `"30/360"` | trace sums to the dirty price; negative accrued; refused (exit 2) |
+| `elasticity` | estimates with 95% confidence intervals |
+
+`python benchmarks/correctness_checks.py` regenerates the day-count and solver numbers quoted below.
 
 ## Run it
 
@@ -85,7 +138,8 @@ src/
   analytics/   elasticity.py (log-log OLS, HC1, NOT_ESTIMABLE)
   verify/      invariants.py (V1–V7) · parity.py (QuantLib differential check)
   infra/       strict_json.py (parser for every untrusted input: no NaN/Infinity/huge integers)
-  app/         valuation.py (request → verified result + manifest) · pipeline.py (windows, pool, R1–R6)
+  app/         valuation.py (request → verified result + manifest) · pipeline.py (windows, R1–R6)
+               workers.py (hang-proof process pool: per-worker pipes, watchdog, retry)
                generator.py · explain.py · report.py
   main.py      CLI
 tests/         unit · edge_cases · invariants (properties, metamorphic, QuantLib parity, system, test-the-tester)

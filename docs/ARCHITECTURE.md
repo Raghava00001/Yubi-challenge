@@ -29,7 +29,7 @@ The mathematical core (L2–L5) is pure Python plus numpy: no I/O, no clocks, no
 | Own pricing engine, **QuantLib only as an independent oracle** | Wrap QuantLib | Proves we understand the maths. The differential check is only meaningful if the implementations are independent | Ours is pure Python; QuantLib is C++ | Two independent implementations must agree to 1e-9 | QuantLib parity is checked on a sample per run (2,000), not every result |
 | **IEEE binary64 + `math.fsum`** | `Decimal` everywhere | Price/yield needs `pow` and root-finding; Decimal is ~100× slower and no more exact for those. Error budget < 1e-11 per 100 | Fast | fsum is exactly rounded and order-independent, so results are reproducible across machines | Presentation rounding only, via Decimal half-even |
 | **Stepwise discounting** at coupon frequency with ICMA reference periods | Single exponent t = ACT/365(settle, pay) | Matches street convention for ACT/ACT ICMA and matches QuantLib | Times precomputed once per (bond, settlement) | — | Other market quoting conventions (e.g. simple yield in the final period, Japanese simple yield) are not implemented and are rejected, not approximated |
-| Newton + **verified bisection** fallback | Brent | Newton converges in 3–6 steps; bisection on a verified bracket cannot fail when flows ≥ 0 | 44 µs per solve (QuantLib: 72 µs) | Residual is checked before any yield is returned | Not applicable to bonds with negative flows (rejected) |
+| Newton + **verified bisection** fallback | Brent | Newton converges in 3–6 steps; bisection on a verified bracket cannot fail when flows ≥ 0 | 68 µs per solve (QuantLib: 123 µs) | Residual is checked before any yield is returned | Not applicable to bonds with negative flows (rejected) |
 | Modular monolith + process pool | FastAPI + Postgres + Celery | The brief is a batch engine; services add failure modes without adding correctness | 1 process per core | Fewer moving parts | No HTTP API (CLI and stdin streaming instead) |
 | Zero curve, **linear in zero rate, no extrapolation** | Splines, extrapolation | Deterministic and matches QuantLib `ZeroCurve(Linear)` | O(log n) lookup | A bond beyond the curve gets CURVE_DOES_NOT_COVER, not a guess | Curve bootstrapping from instruments is out of scope |
 | Elasticity as a **separate** estimator | Folding demand into price | Fair value must not silently change with demand | 0.3 ms per fit | Refuses to estimate without enough data | Constant-elasticity model; synthetic history |
@@ -65,7 +65,7 @@ The differential test compared 130,000 random date pairs per day count and found
 | Solver | Newton leaves domain or stalls | verified bisection | `solver.method`, `fallback_used` |
 | Solver | no bracket / no verified root | NOT_CONVERGED, **no number** | status |
 | Verification | any V1–V7 fails | INVARIANT_VIOLATION, numbers withheld | status + violations |
-| Worker process | killed (OOM, segfault) | retry window on a fresh pool, then serial | `degraded` |
+| Worker process | killed (OOM, segfault, even mid-message) or stalled past `chunk_timeout` | its chunk re-runs on a fresh worker; if that dies too, in-process | `degraded` |
 | Unexpected exception | in one request | REJECTED "internal error", run continues | reason |
 | QuantLib | not importable | parity reported **SKIPPED**, never passed | R6 |
 

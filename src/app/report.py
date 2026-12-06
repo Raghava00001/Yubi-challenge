@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import html
 import json
+import math
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from ..pricing.kernel import present
 from .pipeline import BatchResult
 
 
@@ -70,7 +73,12 @@ def write(out: Path, br: BatchResult, m: dict, meta: dict, market: dict, elastic
 
 
 def _f(x: Any, nd: int = 4) -> str:
-    return "–" if x is None else (f"{x:,.{nd}f}" if isinstance(x, float) else html.escape(str(x)))
+    """Display only: floats go through kernel.present (banker's rounding of the exact binary value)."""
+    if x is None:
+        return "–"
+    if isinstance(x, float):
+        return f"{Decimal(present(x, nd)):,}" if math.isfinite(x) else html.escape(str(x))
+    return html.escape(str(x))
 
 
 def _html(br: BatchResult, m: dict, meta: dict, market: dict, el: dict, sc: dict | None) -> str:
