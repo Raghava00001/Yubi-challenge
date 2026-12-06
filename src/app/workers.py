@@ -18,6 +18,7 @@ Results are returned in chunk order, so output stays identical for any worker co
 
 from __future__ import annotations
 
+import signal
 import time
 from collections import deque
 from collections.abc import Callable, Sequence
@@ -25,13 +26,13 @@ from multiprocessing.connection import Connection, wait
 from multiprocessing.context import BaseContext
 from typing import Any
 
-# One chunk per worker at a time. Two (one queued in the pipe) was tried and deadlocks:
-# the parent blocks writing the queued chunk while the worker blocks writing its result.
-PREFETCH = 1
+# One chunk per worker at a time. Queuing a second chunk in the pipe was tried and
+# deadlocks: the parent blocks writing it while the worker blocks writing its result.
 
 
 def _worker_main(task_r: Connection, res_w: Connection, init: Callable[..., None], initargs: tuple,
                  fn_lookup: Callable[[], Callable[[Any], Any]]) -> None:  # fmt: skip
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C goes to the parent, which stops the workers
     init(*initargs)
     fn = fn_lookup()
     while True:
@@ -84,65 +85,56 @@ class SafePool:
         done = [False] * len(chunks)
         pending = deque(range(len(chunks)))
         deaths = [0] * len(chunks)
-        # progress[w] = when w last started a chunk or returned a result (watchdog clock)
-        inflight: dict[_Worker, deque[int]] = {}
-        progress: dict[_Worker, float] = {}
+        busy: dict[_Worker, tuple[int, float]] = {}  # worker -> (chunk, when it started)
 
-        def run_local(cid: int) -> None:
+        def finish_locally(cid: int) -> None:
             results[cid], done[cid] = self._local()(chunks[cid]), True
 
         def died(w: _Worker, why: str) -> None:
-            lost = inflight.pop(w, deque())
-            progress.pop(w, None)
+            cid, _ = busy.pop(w)
             w.stop(kill=True)
             self.workers.remove(w)
             if self.respawns_left > 0:
                 self.respawns_left -= 1
                 self.workers.append(self._spawn())
-            if not lost:
-                return
-            running = lost[0]  # the chunk it was working on; the queued ones never started
-            deaths[running] += 1
-            if deaths[running] >= 2 or not self.workers:
-                run_local(running)
-                self.events.append(f"worker crashed ({why}) on {label(running)} twice; ran it in-process")
+            deaths[cid] += 1
+            if deaths[cid] >= 2:
+                finish_locally(cid)
+                self.events.append(f"worker crashed ({why}) on {label(cid)} twice; ran it in-process")
+            elif not self.workers:
+                finish_locally(cid)
+                self.events.append(f"worker crashed ({why}) on {label(cid)}; no workers left, ran it in-process")
             else:
-                self.events.append(f"worker crashed ({why}) on {label(running)}; retried on a fresh worker")
-            for cid in reversed(lost):
-                if not done[cid]:
-                    pending.appendleft(cid)
+                pending.appendleft(cid)
+                self.events.append(f"worker crashed ({why}) on {label(cid)}; retried on a fresh worker")
 
         while not all(done):
-            for w in list(self.workers):
-                q = inflight.setdefault(w, deque())
-                while pending and len(q) < PREFETCH:
-                    cid = pending.popleft()
-                    if not q:
-                        progress[w] = time.monotonic()
-                    q.append(cid)
-                    try:
-                        w.task_w.send((cid, chunks[cid]))
-                    except OSError:
-                        died(w, "pipe closed")
-                        break
-            busy = {w.res_r: w for w, q in inflight.items() if q}
+            for w in [w for w in self.workers if w not in busy]:
+                if not pending:
+                    break
+                cid = pending.popleft()
+                busy[w] = (cid, time.monotonic())
+                try:
+                    w.task_w.send((cid, chunks[cid]))
+                except OSError:  # it died while idle
+                    died(w, "pipe closed")
             if not busy:
                 if pending and not self.workers:  # every worker gone and no respawns left
-                    run_local(pending.popleft())
+                    finish_locally(pending.popleft())
                 continue
-            for r in wait(list(busy), timeout=1.0):
-                w = busy[r]  # type: ignore[index]
+            readers = {w.res_r: w for w in busy}
+            for r in wait(list(readers), timeout=1.0):
+                w = readers[r]  # type: ignore[index]
                 try:
                     cid, out = w.res_r.recv()
-                except (EOFError, OSError):
+                except (EOFError, OSError):  # died, possibly part-way through sending
                     died(w, "exited")
                     continue
-                inflight[w].remove(cid)
-                progress[w] = time.monotonic()
+                busy.pop(w)
                 results[cid], done[cid] = out, True
             now = time.monotonic()
-            for w, q in list(inflight.items()):
-                if q and now - progress[w] > self.chunk_timeout:
+            for w, (_cid, started) in list(busy.items()):
+                if now - started > self.chunk_timeout:
                     died(w, f"no result in {self.chunk_timeout:.0f} s")
         return results
 

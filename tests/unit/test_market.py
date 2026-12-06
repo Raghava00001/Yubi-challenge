@@ -100,3 +100,52 @@ def test_curve_price_equals_yield_price_on_a_flat_continuous_curve():
     from src.pricing.kernel import dirty_price
 
     assert curve_dirty_price(b, VD, flat.curve) == pytest.approx(dirty_price(b, VD, 0.06), rel=2e-3)
+
+
+# --- hostile market files: every one must be a logged rejection, never a crash -------------
+from hypothesis import HealthCheck, given, settings  # noqa: E402
+from hypothesis import strategies as st  # noqa: E402
+
+_SCAL = st.one_of(
+    st.none(),
+    st.booleans(),
+    st.integers(-(10**20), 10**20),
+    st.floats(allow_nan=False, allow_infinity=False),
+    st.text(max_size=8),
+    st.sampled_from(["9999-12-31", "0001-01-01", "2026-12-04", "2026-12-04T17:30:00+05:30", "\x1b[31mred"]),
+)
+_JS = st.recursive(_SCAL, lambda c: st.one_of(st.lists(c, max_size=3), st.dictionaries(st.text(max_size=5), c, max_size=3)),
+                   max_leaves=6)  # fmt: skip
+
+
+@st.composite
+def _hostile_snapshot(draw):
+    r = snap()
+    for _ in range(draw(st.integers(1, 3))):
+        k = draw(st.sampled_from(["snapshot_id", "source", "as_of", "valuation_date", "pillars", "rate", "tenor"]))
+        pillars = r.get("pillars")
+        if k in ("rate", "tenor") and isinstance(pillars, list) and pillars and isinstance(pillars[-1], dict):
+            pillars[-1]["zero_rate" if k == "rate" else "tenor_months"] = draw(_JS)
+        elif k not in ("rate", "tenor"):
+            r[k] = draw(_JS)
+    return json.dumps(r)
+
+
+@settings(max_examples=800, suppress_health_check=list(HealthCheck))
+@given(st.one_of(_hostile_snapshot(), _JS.map(json.dumps), st.text(max_size=30)))
+def test_fuzz_market_file_is_rejected_with_a_reason(tmp_path_factory, text):
+    p = tmp_path_factory.mktemp("fz") / "primary.json"
+    p.write_text(text)
+    md = resolve_market_data([("primary", p)], VT, timedelta(hours=24))
+    assert md.state in (OK, DATA_UNAVAILABLE)
+    assert not any("unexpected" in e for e in md.events), md.events  # the catch-all must never be needed
+
+
+def test_far_future_snapshot_date_is_rejected_not_crashing(tmp_path):
+    raw = snap()
+    raw["valuation_date"] = "9999-12-31"  # used to overflow date arithmetic (found by fuzzing)
+    with pytest.raises(InvalidSnapshot, match="dates must be between"):
+        parse_snapshot(raw)
+    raw = snap()
+    raw["snapshot_id"] = "\x1b[31mevil\x07"
+    assert parse_snapshot(raw).snapshot_id == "[31mevil"  # control characters stripped

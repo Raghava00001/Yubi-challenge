@@ -20,6 +20,7 @@ from itertools import pairwise
 from typing import Any
 
 from ..domain.dates import add_months
+from ..domain.instrument import MAX_DATE, MIN_DATE
 
 MIN_RATE, MAX_RATE = -0.05, 0.50
 MAX_PILLARS = 200
@@ -72,6 +73,11 @@ def canonical(obj: Any) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
 
 
+def _label(v: Any) -> str:
+    """Identifiers are echoed to the terminal and dashboard: keep them printable and short."""
+    return "".join(ch for ch in str(v) if ch.isprintable())[:64] or "?"
+
+
 def parse_snapshot(raw: Any) -> MarketSnapshot:
     """Strict validation. Every rejection says why; nothing is repaired or guessed."""
     if not isinstance(raw, dict):
@@ -86,6 +92,9 @@ def parse_snapshot(raw: Any) -> MarketSnapshot:
         raise InvalidSnapshot("as_of / valuation_date are not ISO formatted") from None
     if as_of.tzinfo is None:
         raise InvalidSnapshot("as_of must carry a timezone offset")
+    if not (MIN_DATE <= val <= MAX_DATE and MIN_DATE <= as_of.date() <= MAX_DATE):
+        # 9999-12-31 + 1200 months overflowed date arithmetic and crashed the run (found by fuzzing)
+        raise InvalidSnapshot(f"dates must be between {MIN_DATE} and {MAX_DATE}")
     pillars = raw["pillars"]
     if not isinstance(pillars, list) or not 2 <= len(pillars) <= MAX_PILLARS:
         raise InvalidSnapshot(f"need 2..{MAX_PILLARS} pillars")
@@ -109,8 +118,8 @@ def parse_snapshot(raw: Any) -> MarketSnapshot:
     times = tuple((add_months(val, m) - val).days / 365.0 for m in tenors)
     body = {k: v for k, v in raw.items() if k != "signature"}
     return MarketSnapshot(
-        str(raw["snapshot_id"])[:64],
-        str(raw["source"])[:64],
+        _label(raw["snapshot_id"]),
+        _label(raw["source"]),
         as_of,
         ZeroCurve(val, times, tuple(rates)),
         hashlib.sha256(canonical(body)).hexdigest(),

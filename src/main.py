@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import sys
 import time
@@ -32,14 +33,30 @@ from .infra import strict_json
 from .market.providers import key_from_env, resolve_market_data
 
 
-def _elasticity(history: dict, seed: int, reps: int = 500) -> dict:
-    segs = {}
+def _segment_series(d: object) -> tuple[list, list, list | None] | None:
+    """The history file is untrusted: each segment needs list-valued price/quantity (+ optional benchmark)."""
+    if not isinstance(d, dict) or not isinstance(d.get("price"), list) or not isinstance(d.get("quantity"), list):
+        return None
+    bench = d.get("benchmark_yield", [])
+    if not isinstance(bench, list):
+        return None
+    return d["price"], d["quantity"], [[b] for b in bench] or None
+
+
+def _elasticity(history: object, seed: int, reps: int = 500) -> dict:
+    segs: dict[str, dict] = {}
+    if not isinstance(history, dict):
+        return {"segments": segs, "validation": None, "error": "demand history must be an object of segments"}
     for seg, d in history.items():
-        est = estimate_elasticity(d["price"], d["quantity"], [[b] for b in d.get("benchmark_yield", [])] or None)
+        series = _segment_series(d)
+        if series is None:
+            segs[str(seg)[:64]] = {"status": "NOT_ESTIMABLE", "reason": "segment needs lists 'price' and 'quantity'"}
+            continue
+        est = estimate_elasticity(*series)
         sc = demand_scenario(est, -0.5)
         segs[seg] = {"status": est.status, "reason": est.reason, "n": est.n, "elasticity": est.elasticity,
                      "ci95": est.ci95, "std_error": est.std_error, "p_value": est.p_value, "r_squared": est.r_squared,
-                     "true_elasticity": d.get("true_elasticity"),
+                     "true_elasticity": d.get("true_elasticity") if isinstance(d, dict) else None,
                      "scenario_minus_half_pct": sc.demand_change_pct if sc else None}  # fmt: skip
     if reps <= 0:
         return {"segments": segs, "validation": None}
@@ -103,7 +120,7 @@ def _verify(out: Path) -> int:
 
 
 def _evaluate(requests: Path, market_dir: Path, vt: datetime, max_age: float, out: Path, workers: int,
-              allow_stale: bool, history: dict, seed: int) -> int:  # fmt: skip
+              allow_stale: bool, history: object, seed: int) -> int:  # fmt: skip
     t0 = time.perf_counter()
     md, minfo = _market(market_dir, vt, max_age)
     cfg = EngineConfig(allow_stale=allow_stale)
@@ -154,19 +171,49 @@ def _summary(br, m: dict, minfo: dict, el: dict, out: Path, meta: dict) -> None:
     print(f"outputs: {out}/dashboard.html, report.json, valuations.jsonl")
 
 
+def _int_in(lo: int, hi: int):
+    def parse(s: str) -> int:
+        try:
+            v = int(s)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"must be an integer in [{lo}, {hi}]") from None
+        if not lo <= v <= hi:
+            raise argparse.ArgumentTypeError(f"must be an integer in [{lo}, {hi}]")
+        return v
+
+    return parse
+
+
+def _hours(s: str) -> float:
+    try:
+        v = float(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a number of hours > 0") from None
+    if not math.isfinite(v) or v <= 0:  # NaN used to crash with a traceback
+        raise argparse.ArgumentTypeError("must be a finite number of hours > 0")
+    return v
+
+
+def _read_history(path: Path) -> object:
+    hist = strict_json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(hist, dict):
+        raise ValueError("demand history must be an object of segments")
+    return hist
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="caven")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p: argparse.ArgumentParser) -> None:
         p.add_argument("--out", type=Path, default=Path("out"))
-        p.add_argument("--workers", type=int, default=os.cpu_count() or 1)
-        p.add_argument("--max-age-hours", type=float, default=24.0)
+        p.add_argument("--workers", type=_int_in(1, 256), default=os.cpu_count() or 1)
+        p.add_argument("--max-age-hours", type=_hours, default=24.0)
         p.add_argument("--allow-stale", action="store_true", help="value against stale market data (results are stamped)")
         p.add_argument("--seed", type=int, default=42)
 
     r = sub.add_parser("run", help="generate synthetic data, then evaluate it")
-    r.add_argument("--requests", type=int, default=100_000)
+    r.add_argument("--requests", type=_int_in(1, 10_000_000), default=100_000)
     r.add_argument("--valuation-date", default="2026-12-04")
     r.add_argument("--data", type=Path, default=Path("data"))
     common(r)
@@ -204,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res["status"] == "OK" else 2
     if a.cmd == "elasticity":
         try:
-            hist = strict_json.loads(a.history.read_text())
+            hist = _read_history(a.history)
         except (OSError, ValueError) as ex:
             print(f"cannot read history: {ex}", file=sys.stderr)
             return 2
@@ -213,8 +260,10 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "run":
         try:
             vd = date.fromisoformat(a.valuation_date)
+            if not date(1950, 1, 1) <= vd <= date(2150, 12, 31):  # generated bonds run up to 40 years out
+                raise ValueError
         except ValueError:
-            print("invalid --valuation-date", file=sys.stderr)
+            print("--valuation-date must be an ISO date between 1950-01-01 and 2150-12-31", file=sys.stderr)
             return 2
         t = time.perf_counter()
         req = generator.write_requests(a.data / "requests.jsonl", a.requests, a.seed, vd)
@@ -231,9 +280,20 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError:
         print("--valuation-time must be ISO 8601 with a UTC offset", file=sys.stderr)
         return 2
-    hist = strict_json.loads(a.demand_history.read_text()) if a.demand_history else {}
+    if str(a.requests) != "-" and not a.requests.is_file():
+        print(f"--requests: no such file: {a.requests}", file=sys.stderr)
+        return 2
+    try:
+        hist = _read_history(a.demand_history) if a.demand_history else {}
+    except (OSError, ValueError) as ex:
+        print(f"cannot read --demand-history: {ex}", file=sys.stderr)
+        return 2
     return _evaluate(a.requests, a.market_dir, vt, a.max_age_hours, a.out, a.workers, a.allow_stale, hist, a.seed)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:  # workers ignore SIGINT; the pool has already killed them
+        print("interrupted", file=sys.stderr)
+        sys.exit(130)

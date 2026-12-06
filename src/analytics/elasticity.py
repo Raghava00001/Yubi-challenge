@@ -49,22 +49,30 @@ class ElasticityEstimate:
     dropped_rows: int = 0
 
 
+def _real(v: object) -> bool:
+    """A JSON number that float maths can take: not a bool, not an int beyond float range."""
+    return isinstance(v, float) or (isinstance(v, int) and not isinstance(v, bool) and abs(v) < 1e300)
+
+
 def estimate_elasticity(
     prices: list[float], quantities: list[float], controls: list[list[float]] | None = None
 ) -> ElasticityEstimate:
-    k_ctrl = len(controls[0]) if controls else 0
+    if len(prices) != len(quantities) or (controls is not None and len(controls) != len(prices)):
+        return ElasticityEstimate("NOT_ESTIMABLE", "price, quantity and control series differ in length", 0)
+    k_ctrl = len(controls[0]) if controls and isinstance(controls[0], list) else 0
     rows = []
     for i, (p, q) in enumerate(zip(prices, quantities, strict=True)):
         x = controls[i] if controls else []
         ok = (
-            isinstance(p, (int, float))
-            and isinstance(q, (int, float))
+            _real(p)
+            and _real(q)
+            and isinstance(x, list)
             and math.isfinite(p)
             and math.isfinite(q)
             and p > 0
             and q > 0
             and len(x) == k_ctrl
-            and all(math.isfinite(v) for v in x)
+            and all(_real(v) and math.isfinite(v) for v in x)
         )
         if ok:
             rows.append((math.log(p), math.log(q), x))

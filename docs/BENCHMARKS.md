@@ -6,17 +6,17 @@ Reproduce with `make bench` (or `python benchmarks/run_benchmarks.py`); the corr
 
 | Requests | Workers | Wall (s) | Throughput (/s) | p50 / p99 per valuation (µs) | Peak RSS parent / worker (MB) | Run invariants |
 |---:|---:|---:|---:|---:|---:|:---:|
-| 10,000 | 2 | 3.7 | 2,723 | 323 / 3,221 | 113 / 111 | hold |
-| 100,000 | 1 | 63.1 | 1,586 | 339 / 3,200 | 365 / – | hold |
-| 100,000 | 2 | 34.4 | **2,907** | 356 / 3,397 | 176 / 238 | hold |
-| **1,000,000 (10×)** | 2 | **363.3** | 2,753 | 364 / 3,440 | **351** / 250 | hold |
+| 10,000 | 2 | 3.9 | 2,573 | 338 / 3,532 | 113 / 110 | hold |
+| 100,000 | 1 | 59.5 | 1,682 | 316 / 2,948 | 361 / – | hold |
+| 100,000 | 2 | 31.9 | **3,136** | 329 / 3,054 | 171 / 239 | hold |
+| **1,000,000 (10×)** | 2 | **351.2** | 2,848 | 354 / 3,301 | **286** / 249 | hold |
 
 ## What the numbers show
 
-- **Run-to-run variation on this shared VM is about ±8%.** Repeated 100k runs with 2 workers measured between 2,907 and 3,361/s over the day; the table is one complete pass. When the hang-proof pool replaced `ProcessPoolExecutor`, old and new were run alternately, side by side: 3,131 vs 3,135/s (no measurable cost).
-- **Parallel scaling is 1.8–2.0×** from 1 to 2 workers (1,586 → 2,907/s in this pass; 2.0× in earlier passes). Valuations share no state, and serialisation happens in the workers.
-- **Memory is bounded** by the 20k-request window, not by input size: 351 MB parent peak at 1M, versus 365 MB for the single-process 100k run.
-- **At 1M, throughput is 5% lower** than at 100k in this pass (2,753 vs 2,907/s; 11% in an earlier pass). That is within the VM's variation; it has not been profiled further.
+- **Run-to-run variation on this shared VM is about ±8%.** Repeated 100k runs with 2 workers measured between 2,907 and 3,361/s over the day; the table is one complete pass, on the final code. When the hang-proof pool replaced `ProcessPoolExecutor`, old and new were run alternately, side by side: 3,131 vs 3,135/s (no measurable cost).
+- **Parallel scaling is 1.8–2.0×** from 1 to 2 workers (1,682 → 3,136/s in this pass; 2.0× in earlier passes). Valuations share no state, and serialisation happens in the workers.
+- **Memory grows slowly with input size, and the reason is known.** Requests are read in 20k windows; the only per-request state kept for the whole run is the set of seen request ids (exact duplicate detection for R2: about 86 MB per million ids) plus compact latency and spread arrays (16 bytes per request; these were Python lists, about 56 MB more per million, until this pass). Parent peak: 171 MB at 100k, 286 MB at 1M (2 workers); workers stay flat at about 240–250 MB. A spill-to-disk id set would make it fully constant; it isn't needed at this scale.
+- **At 1M, throughput is 9% lower** than at 100k in this pass (2,848 vs 3,136/s; 5–11% in earlier passes). That is close to the VM's variation; it has not been profiled further.
 - **Cost model** (100k run, OK valuations): latency ≈ **230 µs + 9.0 µs × remaining cash flows** (least-squares fit). Mean 33 flows per bond, about **100,000 cash flows valued per second** on 2 cores (3,000/s × 33). The p99 tail is the 40-year monthly bonds (480 flows). Cost is linear in flows, so throughput in valuations/s depends on the portfolio's mix.
 
 ## Correctness at speed (from the same runs)

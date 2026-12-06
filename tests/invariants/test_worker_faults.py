@@ -94,3 +94,31 @@ def test_fault_heals_with_identical_output(tmp_path, monkeypatch, clean, fault, 
     assert any(expect in d for d in br.degraded), br.degraded
     assert br.ok, (br.invariants, br.errors)
     assert _plain(tmp_path) == clean  # nothing lost, nothing duplicated, same order and values
+
+
+def _noop_init():
+    pass
+
+
+def _square_or_die(x):
+    if os.getpid() != PARENT:
+        os._exit(1)  # every worker dies on every chunk
+    return x * x
+
+
+def _lookup_square_or_die():
+    return _square_or_die
+
+
+def test_pool_with_no_respawns_left_finishes_in_process():
+    import multiprocessing as mp
+
+    from src.app.workers import SafePool
+
+    pool = SafePool(2, mp.get_context("fork"), _noop_init, (), _lookup_square_or_die, _lookup_square_or_die,
+                    chunk_timeout=10, max_respawns=1)  # fmt: skip
+    try:
+        assert pool.map(list(range(6))) == [x * x for x in range(6)]
+    finally:
+        pool.close(kill=True)
+    assert any("in-process" in e for e in pool.events) and not pool.workers

@@ -76,6 +76,9 @@ def resolve_market_data(
         except InvalidSnapshot as e:
             events.append(f"{name}: rejected ({e})")
             continue
+        except Exception as e:  # defence in depth: one bad source must never stop the run
+            events.append(f"{name}: rejected (unexpected {type(e).__name__})")
+            continue
         age = valuation_time - snap.as_of
         if age < timedelta(0):
             events.append(f"{name}: rejected (as_of is after the valuation time)")

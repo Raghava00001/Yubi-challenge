@@ -14,8 +14,9 @@ make run      # build the image, generate 100k valuation requests, value, verify
 - **No silent guessing.** Ambiguous conventions, stale market data, unreachable prices and curve extrapolation are all refused explicitly, with a reason.
 - **Record dates (ex-coupon periods)** as on UK gilts and Indian G-secs: the coupon leaves the buyer's flows and accrued turns negative, matched to QuantLib's `exCouponPeriod` across all 7 day counts and 4 frequencies.
 - **Measured, reproducible runs.** 100k valuations in about 31–35 s on 2 vCPU (plus ~3 s data generation). Results are identical for any worker count (only the measured `latency_us` field differs), proven by a `results_digest` in `report.json`; `verify` re-hashes a run's files to detect later edits.
-- **Hostile input can't crash it.** A strict JSON parser refuses NaN, Infinity and integers over 15 digits; a 1,500-case fuzz test feeds mutated requests through the gateway and allows zero internal errors.
-- **Tests:** 186 tests (unit, golden, property-based, metamorphic, differential, fuzz, architecture, system and fault-injection) at 94% line coverage; the worker loop runs in child processes, which coverage does not count. ruff and mypy are clean.
+- **Hostile input is rejected, not crashed on.** A strict JSON parser refuses NaN, Infinity and integers over 15 digits; fuzz tests push mutated requests (1,500 cases) and market files (800) through the engine and allow zero internal errors; every command-line argument is range-checked.
+- **A dying worker can't hang a run.** Workers have private pipes and a watchdog; tests kill one mid-send, stall one, and kill one repeatedly, and the output still matches an undisturbed run.
+- **Tests:** 198 tests (unit, golden, property-based, metamorphic, differential, fuzz, architecture, system and fault-injection) at 95% line coverage; the worker loop runs in child processes, which coverage does not count. ruff and mypy are clean.
 
 ## How a request flows
 
@@ -52,18 +53,19 @@ The layer rules in this picture are enforced by `tests/unit/test_architecture.py
 
 ## Every feature checked end to end
 
-`python benchmarks/e2e_scenarios.py` drives the real CLI the way an operator would (subprocesses, files on disk) and checks exit codes and `report.json`. Latest run: **17/17 pass**.
+`python benchmarks/e2e_scenarios.py` drives the real CLI the way an operator would (subprocesses, files on disk) and checks exit codes and `report.json`. Latest run: **19/19 pass**.
 
 | Scenario | What happens |
 |---|---|
 | One-command run with signed market data | exit 0, R1–R6 all hold |
-| Primary snapshot missing / tampered (HMAC fails) / NaN inside | refused with the reason logged; secondary used |
+| Primary snapshot missing / tampered (HMAC fails) / NaN inside / dated 9999 | refused with the reason logged; secondary used |
 | Primary and secondary both missing | last-good cache used |
 | Curve dated for another day | refused; DATA_UNAVAILABLE; yields still priced |
 | Data older than `--max-age-hours` | STALE_DATA: curve valuations refused; with `--allow-stale` priced and stamped STALE |
 | No market data at all | DATA_UNAVAILABLE; run completes, invariants hold |
 | Streaming from stdin | same `results_digest` as the file run |
 | Worker processes SIGKILLed 3 times mid-run | every line answered once; same `results_digest` as an undisturbed run |
+| Ctrl-C mid-run | exit 130, no traceback, no orphan worker processes |
 | Output edited after the run | `verify` exits 1 |
 | `price` on a bond; on an ex-coupon settlement; with `"30/360"` | trace sums to the dirty price; negative accrued; refused (exit 2) |
 | `elasticity` | estimates with 95% confidence intervals |

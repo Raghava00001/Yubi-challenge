@@ -16,8 +16,8 @@ from .pipeline import BatchResult
 
 
 def metrics(br: BatchResult) -> dict[str, Any]:
-    lat = np.array(br.latencies or [0])
-    sp = np.array(br.spreads) if br.spreads else None
+    lat = np.frombuffer(br.latencies, dtype=np.int64) if len(br.latencies) else np.zeros(1)
+    sp = np.frombuffer(br.spreads, dtype=np.float64) if len(br.spreads) else None
     value_s = br.timings.get("value_s", 0.0)
     return {
         "requests": br.n_input,
@@ -81,6 +81,19 @@ def _f(x: Any, nd: int = 4) -> str:
     return html.escape(str(x))
 
 
+def _provenance_html(meta: dict) -> str:
+    prov = meta.get("provenance") or {}
+    if not prov:
+        return ""
+    rows = (("requests_sha256", "Requests file SHA-256"), ("valuations_sha256", "valuations.jsonl SHA-256"),
+            ("results_digest", "Results digest (same for any worker count)"))  # fmt: skip
+    body = "".join(
+        f"<tr><td>{html.escape(label)}</td><td class=mono>{html.escape(str(prov.get(k)))}</td></tr>" for k, label in rows
+    )
+    return ("<h2>Run provenance</h2><table>" + body + "</table><p class=small>Re-check with "
+            "<code>python -m src.main verify</code>: exit 1 if any output was edited.</p>")  # fmt: skip
+
+
 def _html(br: BatchResult, m: dict, meta: dict, market: dict, el: dict, sc: dict | None) -> str:
     e = html.escape
     el = dict(el, validation=el.get("validation") or {})
@@ -100,6 +113,7 @@ def _html(br: BatchResult, m: dict, meta: dict, market: dict, el: dict, sc: dict
     inv_rows = "".join(f"<tr><td>{e(k)}</td><td class={'ok' if v in ('ok', 'skipped') else 'bad'}>{e(v)}</td></tr>"
                        for k, v in br.invariants.items())  # fmt: skip
     par_rows = "".join(f"<tr><td>{e(k)}</td><td>{v:.2e}</td></tr>" for k, v in par.items())
+    prov_html = _provenance_html(meta)
     md_events = "".join(f"<li>{e(x)}</li>" for x in market.get("events", [])) or "<li>none</li>"
     banner = "".join(f"<div class=warn>Degraded: {e(d)}</div>" for d in br.degraded)
     if market.get("state") != "OK":
@@ -177,6 +191,7 @@ td,th{{padding:5px 9px;border-bottom:1px solid #eef0f3;text-align:left;font-size
 <h2>Market data</h2><table><tr><td>State</td><td>{e(str(market.get("state")))}</td></tr>
 <tr><td>Snapshot</td><td>{e(str(market.get("snapshot_id")))} · as of {e(str(market.get("as_of")))} · age {_f(market.get("age_hours"), 1)} h</td></tr>
 <tr><td>Content SHA-256</td><td class=mono>{e(str(market.get("sha256")))}</td></tr><tr><td>Fallback events</td><td><ul>{md_events}</ul></td></tr></table>
+{prov_html}
 {showcase}
 <h2>Price elasticity of demand (separate from fair value)</h2>
 <p class=small>log Q = a + ε·log P + β·benchmark_yield, OLS with HC1 robust errors. Validation: in {el.get("validation", {}).get("replications")} simulated markets

@@ -92,6 +92,15 @@ def main() -> int:
     ev = r.get("market_data", {}).get("events", [])
     check("security: non-JSON/NaN primary rejected, secondary used", code == 0 and "using secondary" in ev, str(ev))
 
+    # 4b. primary dated 9999 (used to crash the whole run) -> secondary
+    m = market_copy("y9999")
+    snap = json.loads((m / "primary.json").read_text())
+    snap["valuation_date"] = "9999-12-31"
+    (m / "primary.json").write_text(json.dumps(snap))
+    code, r = evaluate(m, "y9999")  # unsigned run: the date check itself must catch it
+    ev = r.get("market_data", {}).get("events", [])
+    check("security: primary dated 9999 rejected (no crash), secondary used", code == 0 and "using secondary" in ev, str(ev[:1]))
+
     # 5. primary and secondary missing -> last-good cache
     m = market_copy("cache")
     (m / "primary.json").unlink()
@@ -166,6 +175,25 @@ def main() -> int:
         ok = proc.returncode == 0 and n_out == len(big.read_text().splitlines()) and same and len(r["degraded"]) >= 1
         check("fault: workers SIGKILLed mid-run -> healed, same results as a calm run", ok,
               f"kills={kills} degraded={len(r['degraded'])} lines={n_out} same_digest={same}")  # fmt: skip
+
+    # 9b. Ctrl-C mid-run -> exit 130, no traceback, no orphan worker processes
+    out = WORK / "o_int"
+    icmd = [sys.executable, "-m", "src.main", "evaluate", "--requests", str(big), *args, "--out", str(out), "--workers", "2"]
+    proc = subprocess.Popen(icmd, cwd=ROOT, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE, text=True, env=dict(os.environ, **key))  # fmt: skip
+    time.sleep(2.5)
+    kids = subprocess.run(["pgrep", "-P", str(proc.pid)], capture_output=True, text=True).stdout.split()
+    proc.send_signal(signal.SIGINT)
+    try:
+        _, err = proc.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        err = "HUNG"
+    time.sleep(0.5)
+    orphans = [k for k in kids if subprocess.run(["kill", "-0", k], capture_output=True).returncode == 0]
+    check("interrupt: Ctrl-C -> exit 130, no traceback, no orphan workers",
+          proc.returncode == 130 and "Traceback" not in err and not orphans and len(kids) == 2,
+          f"exit={proc.returncode} workers_before={len(kids)} orphans={len(orphans)}")  # fmt: skip
 
     # 10. tamper detection
     p1 = cli("verify", "--out", str(WORK / "o_run"))

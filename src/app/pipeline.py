@@ -17,8 +17,10 @@ R3 verified       every OK result passed per-valuation invariants V1-V7
 R4 deterministic  a sample of OK results is re-valued from scratch (caches cleared)
                   and must reproduce the same result hash
 R5 adversarial    every request the generator marked as must-reject was rejected
-R6 parity         a sample agrees with QuantLib within tolerance (SKIPPED, not
-                  passed, if QuantLib is unavailable)
+R6 parity         a sample agrees with QuantLib within tolerance
+
+A check that had nothing to examine (QuantLib missing, nothing sampled, no adversarial
+lines in the input) is reported "skipped", never "ok".
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ import json
 import multiprocessing as mp
 import os
 import time
+from array import array
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -82,7 +85,7 @@ def _chunk_fn() -> Any:
 
 def _sampled(idx: int) -> bool:
     """Deterministic sample by input line, decided in the worker (no parent round-trip)."""
-    return idx % 13 == 1 or idx % 37 == 1
+    return idx == 0 or idx % 13 == 1 or idx % 37 == 1
 
 
 def _summary(res: dict) -> dict:
@@ -119,8 +122,9 @@ class BatchResult:
     reasons: Counter = field(default_factory=Counter)
     solver: Counter = field(default_factory=Counter)
     curve: Counter = field(default_factory=Counter)
-    latencies: list[int] = field(default_factory=list)
-    spreads: list[float] = field(default_factory=list)
+    # compact typed arrays: 4-8 bytes per request instead of ~36 for a list of Python numbers
+    latencies: array = field(default_factory=lambda: array("q"))
+    spreads: array = field(default_factory=lambda: array("d"))
     invariants: dict[str, str] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     parity: dict[str, Any] = field(default_factory=dict)
@@ -248,16 +252,18 @@ def _run_invariants(br: BatchResult, n_out: int, recheck: list, parity_pairs: li
     flow_times.cache_clear()
     _init(market, cfg)
     mism = sum(value_request(raw, market, cfg).get("manifest", {}).get("result_sha256") != h for raw, h in recheck)
-    inv["R4 deterministic"] = "ok" if mism == 0 else "FAIL"
+    # a check that examined nothing is reported as skipped, never as passed
+    inv["R4 deterministic"] = "FAIL" if mism else ("ok" if recheck else "skipped")
     if mism:
         br.errors.append(f"R4: {mism} of {len(recheck)} re-valuations changed their result hash")
     br.timings["determinism_s"] = time.perf_counter() - t
     bad = br.adversarial.get("PRICED (bad)", 0)
-    inv["R5 adversarial rejected"] = "ok" if bad == 0 else "FAIL"
+    inv["R5 adversarial rejected"] = "FAIL" if bad else ("ok" if br.adversarial else "skipped")
     t = time.perf_counter()
-    if not parity.AVAILABLE:
+    if not parity.AVAILABLE or not parity_pairs:
         inv["R6 QuantLib parity"] = "skipped"
-        br.parity = {"status": "SKIPPED", "reason": "QuantLib not importable"}
+        why = "QuantLib not importable" if not parity.AVAILABLE else "no OK valuation was sampled"
+        br.parity = {"status": "SKIPPED", "reason": why}
     else:
         worst: dict[str, float] = {}
         curve = market.snapshot.curve if market and market.snapshot else None

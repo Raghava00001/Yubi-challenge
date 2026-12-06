@@ -58,14 +58,17 @@ The differential test compared 130,000 random date pairs per day count and found
 
 | Component | Failure | Fallback | Traceable as |
 |---|---|---|---|
-| Market data | primary missing, invalid, forged or future-dated | secondary, then last-good cache | `market_data.events` |
+| Market data | primary missing, invalid, forged, future-dated or for another date | secondary, then last-good cache | `market_data.events` |
+| Market data | a source fails in an unexpected way | logged as a rejection of that source; the chain continues (a fuzz test asserts this guard is never actually needed) | `market_data.events` |
 | Market data | only stale data | **STALE_DATA**: curve valuations refused (yields still priced) unless `--allow-stale`, then stamped STALE | state + per-result `curve.state` |
 | Market data | nothing usable | DATA_UNAVAILABLE: curve block omitted, yield valuations continue | state |
 | Curve | bond beyond last pillar | CURVE_DOES_NOT_COVER (no extrapolation) | per-result |
 | Solver | Newton leaves domain or stalls | verified bisection | `solver.method`, `fallback_used` |
 | Solver | no bracket / no verified root | NOT_CONVERGED, **no number** | status |
 | Verification | any V1–V7 fails | INVARIANT_VIOLATION, numbers withheld | status + violations |
-| Worker process | killed (OOM, segfault, even mid-message) or stalled past `chunk_timeout` | its chunk re-runs on a fresh worker; if that dies too, in-process | `degraded` |
+| Worker process | killed (OOM, segfault, even mid-message) or stalled past `chunk_timeout` | its chunk re-runs on a fresh worker; if that dies too, or respawns run out, in-process | `degraded` |
+| Run check with nothing to check | e.g. no OK valuation was sampled | reported **skipped**, never ok | `run_invariants` |
+| Ctrl-C | operator interrupt | workers ignore SIGINT; the parent kills them and exits 130 | exit code |
 | Unexpected exception | in one request | REJECTED "internal error", run continues | reason |
 | QuantLib | not importable | parity reported **SKIPPED**, never passed | R6 |
 
@@ -74,10 +77,11 @@ The differential test compared 130,000 random date pairs per day count and found
 | Threat | Mitigation |
 |---|---|
 | Malformed term sheets | strict schema; missing conventions rejected; dates, ranges and types validated; 100-year tenor cap |
-| Malicious input files | strict parser on every untrusted file (NaN/Infinity/>15-digit integers refused before any float conversion), 1 MB per-line cap, JSON depth errors caught, IDs printable and length-capped, no `eval`, no formulas executed |
+| Malicious input files | strict parser on every untrusted file (NaN/Infinity/>15-digit integers refused before any float conversion), dates bounded to 1900–2200, 1 MB per-line cap, JSON depth errors caught, IDs and snapshot labels printable and length-capped (no terminal escape sequences), no `eval` (enforced by a test), no formulas executed |
+| Bad command-line arguments | every numeric option range-checked (NaN, negatives, zero workers refused); missing files are a clean exit 2, never a traceback |
 | Manipulated market data | range checks (−5%…50%), strictly increasing tenors, tz-aware `as_of`, future-dated rejected, optional **HMAC signature** (`MARKET_DATA_KEY`) |
 | Stale data silently used | freshness measured against the valuation time; STALE_DATA explicit |
-| Resource exhaustion | bounded windows (memory), per-call cost O(flows), holiday list ≤ 5,000, tenor ≤ 100 years |
+| Resource exhaustion | requests are read in 20k windows; the only per-request state kept for the whole run is the seen-id set (exact duplicate detection) and two compact arrays; per-call cost O(flows), holiday list ≤ 5,000, tenor ≤ 100 years |
 | Dependency compromise | full transitive pin, `--no-deps` install, `pip check`, minimal image, non-root, `--network none --cap-drop ALL` |
 | Output tampering | each result carries context and result SHA-256; the run re-values a sample and compares hashes; `report.json` records SHA-256 of inputs and outputs and `verify` re-checks them |
 | Information leakage | dashboard is static with a CSP `default-src 'none'`; values are HTML-escaped |
@@ -100,8 +104,8 @@ The differential test compared 130,000 random date pairs per day count and found
 | Unsupported conventions never default | Gateway | `test_daycount.py`, edge cases |
 | Market freshness enforced | provider chain | `test_market.py` |
 | Identical contexts → identical results | R4, manifest | property test, run re-check |
-| Concurrent valuations don't corrupt state | pure kernel, R1 | `test_system.py` (1 vs 2 workers, any window) |
-| Invalid inputs fail safely | strict parser, gateway, catch-all | `test_hostile_inputs.py` (regressions + 1,500-case fuzz, zero internal errors allowed) |
+| Concurrent valuations don't corrupt state | pure kernel, R1 | `test_system.py` (1 vs 2 workers, any window), `test_worker_faults.py` (killed mid-send, stalled, killed twice, respawns exhausted) |
+| Invalid inputs fail safely | strict parser, gateway, catch-all, range-checked CLI | `test_hostile_inputs.py` (regressions + 1,500-case request fuzz), `test_market.py` (800-case market-file fuzz), `test_cli.py` (bad arguments); zero internal errors allowed |
 
 ## Assumptions register (decisions that would need confirmation in production)
 
