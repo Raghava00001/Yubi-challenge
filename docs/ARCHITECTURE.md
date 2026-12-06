@@ -49,7 +49,8 @@ The mathematical core (L2–L5) is pure Python plus numpy: no I/O, no clocks, no
 | Frequencies | 1, 2, 4, 12 | — | — |
 | Business-day conventions | Unadjusted, Following, ModifiedFollowing, Preceding | payment dates only; accrual stays unadjusted | ✅ |
 | Schedules | backward from maturity, EOM rule, short front stub | — | ✅ dates identical |
-| Not supported (rejected) | floating/inflation/amortising bonds, ex-coupon periods, long front stubs, call/put | — | — |
+| Ex-coupon (record date) | `ex_coupon_days` (calendar days before the payment date) | settling on/after the ex-date: coupon dropped from the buyer's flows, accrued negative | ✅ `exCouponPeriod`, 7 day counts × 4 frequencies, inside and around the window, yield and curve |
+| Not supported (rejected) | floating/inflation/amortising bonds, business-day ex-coupon periods, long front stubs, call/put | — | — |
 
 The differential test compared 130,000 random date pairs per day count and found max difference 0, and thousands of random bonds agreed to ~1e-12 per 100.
 
@@ -73,12 +74,12 @@ The differential test compared 130,000 random date pairs per day count and found
 | Threat | Mitigation |
 |---|---|
 | Malformed term sheets | strict schema; missing conventions rejected; dates, ranges and types validated; 100-year tenor cap |
-| Malicious input files | 1 MB per-line cap, JSON depth errors caught, IDs printable and length-capped, no `eval`, no formulas executed |
+| Malicious input files | strict parser on every untrusted file (NaN/Infinity/>15-digit integers refused before any float conversion), 1 MB per-line cap, JSON depth errors caught, IDs printable and length-capped, no `eval`, no formulas executed |
 | Manipulated market data | range checks (−5%…50%), strictly increasing tenors, tz-aware `as_of`, future-dated rejected, optional **HMAC signature** (`MARKET_DATA_KEY`) |
 | Stale data silently used | freshness measured against the valuation time; STALE_DATA explicit |
 | Resource exhaustion | bounded windows (memory), per-call cost O(flows), holiday list ≤ 5,000, tenor ≤ 100 years |
 | Dependency compromise | full transitive pin, `--no-deps` install, `pip check`, minimal image, non-root, `--network none --cap-drop ALL` |
-| Output tampering | each result carries context and result SHA-256; the run re-values a sample and compares hashes |
+| Output tampering | each result carries context and result SHA-256; the run re-values a sample and compares hashes; `report.json` records SHA-256 of inputs and outputs and `verify` re-checks them |
 | Information leakage | dashboard is static with a CSP `default-src 'none'`; values are HTML-escaped |
 
 ## Invariants
@@ -100,7 +101,7 @@ The differential test compared 130,000 random date pairs per day count and found
 | Market freshness enforced | provider chain | `test_market.py` |
 | Identical contexts → identical results | R4, manifest | property test, run re-check |
 | Concurrent valuations don't corrupt state | pure kernel, R1 | `test_system.py` (1 vs 2 workers, any window) |
-| Invalid inputs fail safely | Gateway, catch-all | fuzz/hostile tests |
+| Invalid inputs fail safely | strict parser, gateway, catch-all | `test_hostile_inputs.py` (regressions + 1,500-case fuzz, zero internal errors allowed) |
 
 ## Assumptions register (decisions that would need confirmation in production)
 

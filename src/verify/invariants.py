@@ -90,8 +90,9 @@ def check_valuation(
     # V6
     nxt = next((cf for cf in coupons if cf.payment_date > settle), None)
     cap = per100(bond, nxt.amount) if nxt else 0.0
-    if bond.coupon_rate >= 0 and not (-TOL <= accrued <= cap + TOL):
-        bad.append("V6 accrued outside [0, next coupon]")
+    floor = -cap if nxt is not None and nxt.trading_ex(settle) else 0.0  # ex-coupon: accrued is negative
+    if bond.coupon_rate >= 0 and not (floor - TOL <= accrued <= (0.0 if floor else cap) + TOL):
+        bad.append("V6 accrued outside [0, next coupon] (or [-next coupon, 0] ex-coupon)")
     # V7
     if quoted_clean is not None:
         repriced = dirty_price(bond, settle, y) - accrued_per100(bond, settle)

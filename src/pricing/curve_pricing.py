@@ -28,5 +28,5 @@ def curve_dirty_price(bond: BondSpec, settle: date, curve: ZeroCurve) -> float:
     if curve.time(last) > curve.max_time + 1e-12:
         raise CurveDoesNotCover(f"last cash flow {last} beyond the curve's last pillar")
     df_settle = curve.df(settle)
-    pv = math.fsum(cf.amount * curve.df(cf.payment_date) for cf in ft.flows)
+    pv = math.fsum(a * curve.df(cf.payment_date) for cf, a in zip(ft.flows, ft.amounts, strict=True) if a)
     return per100(bond, pv / df_settle)

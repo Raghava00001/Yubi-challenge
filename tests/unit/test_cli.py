@@ -36,3 +36,19 @@ def test_evaluate_requires_timezone(tmp_path):
 def test_elasticity_command(tmp_path, capsys):
     assert main(["elasticity", "examples/demand_history.json"]) == 0
     assert "GSEC-5Y" in capsys.readouterr().out
+
+
+def test_results_digest_is_reproducible_and_verify_detects_tampering(tmp_path, capsys):
+    """Same inputs -> same results_digest whatever the worker count; verify catches an edited output."""
+    digests = []
+    for w in ("1", "2"):
+        out = tmp_path / f"o{w}"
+        assert main(["run", "--requests", "800", "--data", str(tmp_path / "d"), "--out", str(out), "--workers", w]) == 0
+        digests.append(json.loads((out / "report.json").read_text())["meta"]["provenance"]["results_digest"])
+    assert digests[0] == digests[1]
+    out = tmp_path / "o2"
+    assert main(["verify", "--out", str(out)]) == 0
+    f = out / "valuations.jsonl"
+    f.write_text(f.read_text().replace('"status": "OK"', '"status": "OK" ', 1))
+    assert main(["verify", "--out", str(out)]) == 1
+    assert main(["verify", "--out", str(tmp_path / "nothing")]) == 2

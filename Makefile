@@ -5,7 +5,7 @@ SEED     ?= 42
 # Least privilege: the engine needs no network, no Linux capabilities, no privilege escalation.
 HARDEN = --network none --cap-drop ALL --security-opt no-new-privileges
 
-.PHONY: run build test local local-test lint bench clean
+.PHONY: run build test verify local local-test lint bench clean
 
 # One command: build the image, generate data, value 100k requests, verify, report.
 run: build
@@ -15,6 +15,10 @@ run: build
 
 build:
 	docker build -t $(IMAGE) .
+
+# Re-hash out/ against the provenance in out/report.json (exit 1 if anything was edited)
+verify:
+	docker run --rm $(HARDEN) -v "$(CURDIR)/out:/app/out:ro" $(IMAGE) verify
 
 test: build
 	docker run --rm $(HARDEN) --entrypoint python $(IMAGE) -m pytest

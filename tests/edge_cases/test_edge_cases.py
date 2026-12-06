@@ -93,7 +93,7 @@ def test_missing_convention_is_never_assumed():
                     "bond": request()["bond"],
                 }
             ),
-            "finite",
+            "not valid JSON",  # NaN is refused by the strict parser
         ),
         (json.dumps({"request_id": "a" + chr(10), "bond": {}}), "request_id"),  # control character
         (json.dumps([1, 2, 3]), "not an object"),

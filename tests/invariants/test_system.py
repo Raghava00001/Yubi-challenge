@@ -88,4 +88,6 @@ def test_stale_market_refuses_curve_but_still_prices_yields(tmp_path, lines):
 def test_adversarial_requests_are_all_rejected(tmp_path, market):
     lines = [json.dumps(generate_request(5, i, VD, adversarial_rate=1.0)) for i in range(150)]
     br = pipeline.run_batch(lines, tmp_path, market, workers=1)
-    assert br.adversarial == {"rejected": 150} and br.invariants["R5 adversarial rejected"] == "ok"
+    # every line rejected; those refused by the strict parser (NaN) can't be tagged, but are still rejected
+    assert br.status == {"REJECTED": 150} and "PRICED (bad)" not in br.adversarial
+    assert br.invariants["R5 adversarial rejected"] == "ok"

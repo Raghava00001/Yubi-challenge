@@ -15,7 +15,7 @@ first coupon date (needed by ACT/ACT ICMA, harmless for the others).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from functools import lru_cache
 
 from .dates import add_months, is_month_end
@@ -32,10 +32,15 @@ class CashFlow:
     ref_start: date | None
     ref_end: date | None
     kind: str  # "coupon" | "redemption"
+    ex_date: date | None = None  # first settlement date that no longer receives this coupon
 
     @property
     def is_coupon(self) -> bool:
         return self.kind == "coupon"
+
+    def trading_ex(self, settle: date) -> bool:
+        """True if a buyer settling on `settle` does not receive this coupon (QuantLib tradingExCoupon)."""
+        return self.ex_date is not None and self.ex_date <= settle
 
 
 def accrual_dates(bond: BondSpec) -> tuple[list[date], bool]:
@@ -71,7 +76,8 @@ def cash_flows(bond: BondSpec) -> tuple[CashFlow, ...]:
             ref_start, ref_end = start, end
         amount = bond.face * bond.coupon_rate * year_fraction(bond.day_count, start, end, ref_start, ref_end)
         pay = bond.calendar.adjust(end, bond.payment_convention)
-        flows.append(CashFlow(start, end, pay, amount, ref_start, ref_end, "coupon"))
+        ex = pay - timedelta(days=bond.ex_coupon_days) if bond.ex_coupon_days else None
+        flows.append(CashFlow(start, end, pay, amount, ref_start, ref_end, "coupon", ex))
     redemption_pay = bond.calendar.adjust(bond.maturity_date, bond.payment_convention)
     flows.append(CashFlow(None, None, redemption_pay, bond.face * bond.redemption_pct / 100.0, None, None, "redemption"))
     return tuple(flows)
@@ -82,7 +88,11 @@ def settlement_date(bond: BondSpec, trade_date: date) -> date:
 
 
 def accrued_amount(bond: BondSpec, settle: date) -> float:
-    """Accrued interest at settlement on the coupon that pays next (0 before its accrual starts)."""
+    """Accrued interest at settlement on the coupon that pays next (0 before its accrual starts).
+
+    Inside an ex-coupon window the seller keeps the coupon, so accrued is *negative*: minus the
+    interest from settlement to the end of the period (same rule as QuantLib's FixedRateCoupon).
+    """
     flows = cash_flows(bond)
     nxt = next((cf for cf in flows if cf.payment_date > settle), None)
     if nxt is None:
@@ -94,6 +104,10 @@ def accrued_amount(bond: BondSpec, settle: date) -> float:
         assert cf.accrual_start is not None and cf.accrual_end is not None
         if settle <= cf.accrual_start or settle > cf.payment_date:
             continue
-        end = min(settle, cf.accrual_end)
-        total += bond.face * bond.coupon_rate * year_fraction(bond.day_count, cf.accrual_start, end, cf.ref_start, cf.ref_end)
+        rate = bond.face * bond.coupon_rate
+        if cf.trading_ex(settle):
+            total -= rate * year_fraction(bond.day_count, settle, max(settle, cf.accrual_end), cf.ref_start, cf.ref_end)
+        else:
+            end = min(settle, cf.accrual_end)
+            total += rate * year_fraction(bond.day_count, cf.accrual_start, end, cf.ref_start, cf.ref_end)
     return total

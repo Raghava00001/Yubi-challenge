@@ -2,21 +2,21 @@
 
 Reproduce with `make bench` (or `python benchmarks/run_benchmarks.py`). Raw numbers are in [`benchmarks/results.json`](../benchmarks/results.json).
 
-**Environment:** cloud VM with 2 vCPU (x86_64), Python 3.13, numpy 2.5.3. **Workload:** synthetic requests (seed 42) spanning all 7 day counts, frequencies 1/2/4/12, all 4 payment conventions, EOM and stubs, random holidays, 8% zero-coupon bonds, maturities from 0.5 to 40 years, half yield-quoted and half price-quoted, and 2% adversarial requests. Each run includes the R4 determinism re-check (up to 1,000 re-valuations) and the R6 QuantLib parity check (up to 2,000).
+**Environment:** cloud VM with 2 vCPU (x86_64), Python 3.13, numpy 2.5.3. **Workload:** synthetic requests (seed 42) spanning all 7 day counts, frequencies 1/2/4/12, all 4 payment conventions, EOM and stubs, random holidays, 8% zero-coupon bonds, maturities from 0.5 to 40 years, half yield-quoted and half price-quoted, and 2% adversarial requests. Every bond in five carries an ex-coupon rule. Each run includes the R4 determinism re-check (up to 1,000 re-valuations) and the R6 QuantLib parity check (up to 2,000).
 
 | Requests | Workers | Wall (s) | Throughput (/s) | p50 / p99 per valuation (µs) | Peak RSS parent / worker (MB) | Run invariants |
 |---:|---:|---:|---:|---:|---:|:---:|
-| 10,000 | 2 | 3.8 | 2,610 | 343 / 3,311 | 116 / 120 | hold |
-| 100,000 | 1 | 63.7 | 1,571 | 343 / 3,324 | 365 / – | hold |
-| 100,000 | 2 | 31.7 | **3,152** | 333 / 3,150 | 179 / 251 | hold |
-| **1,000,000 (10×)** | 2 | **364.7** | 2,742 | 357 / 4,439 | **348** / 262 | hold |
+| 10,000 | 2 | 3.6 | 2,752 | 307 / 2,999 | 116 / 116 | hold |
+| 100,000 | 1 | 58.2 | 1,718 | 310 / 2,851 | 365 / – | hold |
+| 100,000 | 2 | 29.8 | **3,361** | 309 / 2,785 | 179 / 251 | hold |
+| **1,000,000 (10×)** | 2 | **334.8** | 2,987 | 336 / 3,148 | **342** / 262 | hold |
 
 ## What the numbers show
 
-- **Parallel scaling is 2.0×** from 1 to 2 workers (1,571 → 3,152/s). Valuations share no state, and serialisation happens in the workers, so the parent is not a bottleneck.
-- **Memory is bounded** by the 20k-request window, not by input size: 348 MB at 1M, the same as at 100k.
-- **At 1M, throughput is 13% lower** than at 100k (2,742 vs 3,152/s). Both sit between 10k and 100k behaviour; the cause has not been profiled, so no explanation is offered here.
-- **Cost model** (100k run, OK valuations): latency ≈ **273 µs + 10.2 µs × remaining cash flows**. Mean 33 flows per bond, about **90,000 cash flows valued per second** on 2 cores. The p99 tail is the 40-year monthly bonds (480 flows). Cost is linear in flows, so throughput in valuations/s depends on the portfolio's mix.
+- **Parallel scaling is 2.0×** from 1 to 2 workers (1,718 → 3,361/s). Valuations share no state, and serialisation happens in the workers, so the parent is not a bottleneck.
+- **Memory is bounded** by the 20k-request window, not by input size: 342 MB parent peak at 1M, versus 365 MB for the single-process 100k run.
+- **At 1M, throughput is 11% lower** than at 100k (2,987 vs 3,361/s). The cause has not been profiled, so no explanation is offered here.
+- **Cost model** (100k run, OK valuations): latency ≈ **230 µs + 9.0 µs × remaining cash flows** (least-squares fit). Mean 33 flows per bond, about **110,000 cash flows valued per second** on 2 cores. The p99 tail is the 40-year monthly bonds (480 flows). Cost is linear in flows, so throughput in valuations/s depends on the portfolio's mix.
 
 ## Correctness at speed (from the same runs)
 

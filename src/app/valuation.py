@@ -21,13 +21,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
 from ..domain.dates import ConventionError
-from ..domain.instrument import BondSpec, InvalidTermSheet, bond_from_dict, bond_to_dict
+from ..domain.instrument import MAX_DATE, MIN_DATE, BondSpec, InvalidTermSheet, bond_from_dict, bond_to_dict, finite_number
 from ..domain.schedule import settlement_date
 from ..market.providers import OK as MD_OK
 from ..market.providers import STALE_DATA, MarketData
@@ -87,10 +86,12 @@ def value_request(raw: Any, market: MarketData | None, cfg: EngineConfig = DEFAU
     quote = raw.get("quote")
     if not isinstance(quote, dict) or quote.get("type") not in ("yield", "clean_price"):
         return _reject(rid, "quote.type must be 'yield' or 'clean_price'", bond.bond_id)
-    qv = quote.get("value")
-    if isinstance(qv, bool) or not isinstance(qv, (int, float)) or not math.isfinite(qv):
-        return _reject(rid, "quote.value must be a finite number", bond.bond_id)
-    return _value(rid, bond, trade, quote["type"], float(qv), market, cfg)
+    qv = finite_number(quote.get("value"))
+    if qv is None:
+        return _reject(rid, "quote.value must be a finite number of magnitude <= 1e15", bond.bond_id)
+    if not MIN_DATE <= trade <= MAX_DATE:
+        return _reject(rid, f"trade_date must be between {MIN_DATE} and {MAX_DATE}", bond.bond_id)
+    return _value(rid, bond, trade, quote["type"], qv, market, cfg)
 
 
 def _value(rid: str, bond: BondSpec, trade: date, qtype: str, qv: float, market: MarketData | None, cfg: EngineConfig) -> dict:

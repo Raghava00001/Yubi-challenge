@@ -39,10 +39,29 @@ class BondSpec:
     settlement_days: int
     redemption_pct: float = 100.0
     calendar: BusinessCalendar = field(default_factory=BusinessCalendar)
+    # Record-date ("ex-coupon") rule: a buyer settling on or after payment_date - N calendar
+    # days does not receive that coupon (UK gilts, Indian G-secs, Australian bonds). 0 = none.
+    ex_coupon_days: int = 0
 
     @property
     def tenor_months(self) -> int:
         return 12 // self.frequency
+
+
+MIN_DATE, MAX_DATE = date(1900, 1, 1), date(2200, 12, 31)  # keeps month arithmetic far from date.max
+
+
+def finite_number(v: object, limit: float = 1e15) -> float | None:
+    """Return v as a float if it is a real, finite number with |v| <= limit, else None.
+
+    Order matters: a huge JSON integer (e.g. 10**400) must be range-checked *before* any
+    float conversion, or math.isfinite/float() raise OverflowError (found by hostile-input probe).
+    """
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    if isinstance(v, int):
+        return float(v) if -limit <= v <= limit else None
+    return v if math.isfinite(v) and -limit <= v <= limit else None
 
 
 def _date(raw: dict, key: str) -> date:
@@ -50,16 +69,19 @@ def _date(raw: dict, key: str) -> date:
     if not isinstance(v, str):
         raise InvalidTermSheet(f"{key} must be an ISO date string")
     try:
-        return date.fromisoformat(v)
+        d = date.fromisoformat(v)
     except ValueError:
         raise InvalidTermSheet(f"{key} is not a valid ISO date") from None
+    if not MIN_DATE <= d <= MAX_DATE:
+        raise InvalidTermSheet(f"{key} must be between {MIN_DATE} and {MAX_DATE}")
+    return d
 
 
 def _num(raw: dict, key: str, lo: float, hi: float) -> float:
-    v = raw.get(key)
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
+    v = finite_number(raw.get(key))
+    if v is None or not lo <= v <= hi:
         raise InvalidTermSheet(f"{key} must be a number in [{lo}, {hi}]")
-    return float(v)
+    return v
 
 
 def bond_from_dict(raw: Any) -> BondSpec:
@@ -72,10 +94,10 @@ def bond_from_dict(raw: Any) -> BondSpec:
     if not isinstance(bond_id, str) or not bond_id.strip() or len(bond_id) > 64 or not bond_id.isprintable():
         raise InvalidTermSheet("bond_id must be a printable string of at most 64 characters")
     freq = raw["frequency"]
-    if isinstance(freq, bool) or freq not in FREQUENCIES:
+    if type(freq) is not int or freq not in FREQUENCIES:  # 2.0 == 2 in Python: require a real int
         raise InvalidTermSheet(f"frequency must be one of {sorted(FREQUENCIES)}")
     dc = raw["day_count"]
-    if dc not in REGISTRY:
+    if not isinstance(dc, str) or dc not in REGISTRY:  # a list here is unhashable: check type first (fuzz)
         raise InvalidTermSheet(f"unsupported day_count; supported: {sorted(REGISTRY)}")
     try:
         bdc = BusinessDayConvention.parse(raw["payment_convention"])
@@ -87,6 +109,9 @@ def bond_from_dict(raw: Any) -> BondSpec:
     sd = raw["settlement_days"]
     if isinstance(sd, bool) or not isinstance(sd, int) or not 0 <= sd <= 10:
         raise InvalidTermSheet("settlement_days must be an integer in [0, 10]")
+    xc = raw.get("ex_coupon_days", 0)
+    if type(xc) is not int or not 0 <= xc <= 31:
+        raise InvalidTermSheet("ex_coupon_days must be an integer in [0, 31] (calendar days)")
     issue, maturity = _date(raw, "issue_date"), _date(raw, "maturity_date")
     if maturity <= issue:
         raise InvalidTermSheet("maturity_date must be after issue_date")
@@ -99,6 +124,8 @@ def bond_from_dict(raw: Any) -> BondSpec:
         hol = frozenset(date.fromisoformat(h) for h in holidays)
     except (TypeError, ValueError):
         raise InvalidTermSheet("holidays must be ISO date strings") from None
+    if any(not MIN_DATE <= h <= MAX_DATE for h in hol):
+        raise InvalidTermSheet(f"holidays must be between {MIN_DATE} and {MAX_DATE}")
     return BondSpec(
         bond_id=bond_id.strip(),
         face=_num(raw, "face", 1e-6, 1e12),
@@ -112,6 +139,7 @@ def bond_from_dict(raw: Any) -> BondSpec:
         settlement_days=sd,
         redemption_pct=_num(raw, "redemption_pct", 1.0, 1000.0) if "redemption_pct" in raw else 100.0,
         calendar=BusinessCalendar("Custom" if hol else "WeekendsOnly", hol),
+        ex_coupon_days=xc,
     )
 
 
@@ -129,4 +157,5 @@ def bond_to_dict(b: BondSpec) -> dict[str, Any]:
         "settlement_days": b.settlement_days,
         "redemption_pct": b.redemption_pct,
         "holidays": sorted(h.isoformat() for h in b.calendar.holidays),
+        "ex_coupon_days": b.ex_coupon_days,
     }

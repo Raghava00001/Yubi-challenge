@@ -3,7 +3,7 @@
 **Yubi Engineering Campus Challenge, Problem 1.** A deterministic, high-throughput engine that values fixed-rate bonds from term sheets and market data. It handles seven day-count conventions, real cash-flow schedules (stubs, end-of-month, holidays), clean/dirty prices, yields, risk, curve fair value and price elasticity of demand. Every valuation is verified before it is released and carries a reproducibility hash.
 
 ```
-make run      # build the image, generate 100k valuation requests, value, verify, report (~38 s on 2 vCPU, plus image build)
+make run      # build the image, generate 100k valuation requests, value, verify, report (~34 s on 2 vCPU, plus image build)
 ```
 
 **What makes it trustworthy:**
@@ -12,8 +12,10 @@ make run      # build the image, generate 100k valuation requests, value, verify
 - **Seven day-count conventions with exact parity** to QuantLib: 0.0 difference on 130,000 random date pairs each.
 - **Every result is checked** by invariants V1–V7. A result that fails is withheld, never returned.
 - **No silent guessing.** Ambiguous conventions, stale market data, unreachable prices and curve extrapolation are all refused explicitly, with a reason.
-- **Measured, reproducible runs.** 100k valuations in about 32–34 s (38 s including data generation); output is byte-identical for any worker count; QuantLib parity and a deterministic re-check run on every batch.
-- **Tests:** 121 tests at 95% coverage (unit, golden, property-based, metamorphic, differential, system and fault-injection). ruff and mypy are clean.
+- **Record dates (ex-coupon periods)** as on UK gilts and Indian G-secs: the coupon leaves the buyer's flows and accrued turns negative, matched to QuantLib's `exCouponPeriod` across all 7 day counts and 4 frequencies.
+- **Measured, reproducible runs.** 100k valuations in about 31–32 s (34 s including data generation). Results are identical for any worker count (only the measured `latency_us` field differs), proven by a `results_digest` in `report.json`; `verify` re-hashes a run's files to detect later edits.
+- **Hostile input can't crash it.** A strict JSON parser refuses NaN, Infinity and integers over 15 digits; a 1,500-case fuzz test feeds mutated requests through the gateway and allows zero internal errors.
+- **Tests:** 178 tests at 95% coverage (unit, golden, property-based, metamorphic, differential, fuzz, system and fault-injection). ruff and mypy are clean.
 
 ## Run it
 
@@ -22,6 +24,7 @@ make run      # build the image, generate 100k valuation requests, value, verify
 | `make run` | Docker: generate requests, market snapshots and demand history (seed 42), value 100k requests, verify, write `out/` |
 | `make test` | Run all tests inside the image |
 | `make local` / `make local-test` | The same without Docker (`pip install --no-deps -r requirements.txt`, Python 3.12+) |
+| `make verify` | Re-hash `out/` against the provenance in `report.json` (tamper check) |
 | `make lint` · `make bench` | ruff + mypy · scaling benchmarks 10k / 100k / 1M ([results](docs/BENCHMARKS.md)) |
 
 ```bash
@@ -36,6 +39,9 @@ tail -f feed.jsonl | python -m src.main evaluate --requests - --market-dir m/ --
 
 # price elasticity of demand from a history file
 python -m src.main elasticity examples/demand_history.json
+
+# tamper check: re-hash out/ against the provenance recorded in report.json (exit 1 on mismatch)
+python -m src.main verify
 ```
 
 Exit codes: `0` ok · `1` a run invariant failed · `2` invalid input or configuration. Set `MARKET_DATA_KEY` to require HMAC-signed market snapshots.
@@ -48,7 +54,7 @@ Exit codes: `0` ok · `1` a run invariant failed · `2` invalid input or configu
 |---|---|
 | `dashboard.html` | Run invariants, QuantLib parity table, market-data provenance and fallback events, a **worked valuation** (results, risk, scenarios, price-yield chart, full cash-flow trace that sums to the dirty price), elasticity estimates with confidence intervals, and rejection reasons |
 | `valuations.jsonl` | One result per request, in input order: status, prices, yield, accrued, duration, convexity, DV01, scenarios, curve fair value and spread, solver diagnostics, manifest (context and result SHA-256) |
-| `report.json` | All metrics, run invariants, parity, market-data events, elasticity and validation |
+| `report.json` | All metrics, run invariants, parity, market-data events, elasticity and validation; `meta.provenance` holds SHA-256 of the requests, market snapshot and valuations file, plus the worker-independent `results_digest` |
 
 ## Request format
 
@@ -58,10 +64,10 @@ Exit codes: `0` ok · `1` a run invariant failed · `2` invalid input or configu
  "bond": {"bond_id": "GSEC-7.18-2034", "face": 100, "coupon_rate": 0.0718, "frequency": 2,
           "issue_date": "2024-07-22", "maturity_date": "2034-07-22", "day_count": "30/360 BB",
           "payment_convention": "Following", "end_of_month": false, "settlement_days": 1,
-          "holidays": ["2026-12-25"], "redemption_pct": 100}}
+          "holidays": ["2026-12-25"], "redemption_pct": 100, "ex_coupon_days": 0}}
 ```
 
-`quote.type` is `yield` (decimal, compounded at the coupon frequency) or `clean_price` (per 100). Every convention field is **required**; nothing is assumed. Day counts: `ACT/360`, `ACT/365F`, `30/360 BB`, `30/360 US`, `30E/360`, `ACT/ACT ISDA`, `ACT/ACT ICMA`.
+`quote.type` is `yield` (decimal, compounded at the coupon frequency) or `clean_price` (per 100). Every convention field is **required**; nothing is assumed. Optional: `holidays`, `redemption_pct` (default 100), `ex_coupon_days` (calendar days before payment, 0–31; default 0 = no record date). Day counts: `ACT/360`, `ACT/365F`, `30/360 BB`, `30/360 US`, `30E/360`, `ACT/ACT ISDA`, `ACT/ACT ICMA`.
 
 Market snapshots (`primary.json`, `secondary.json`) hold continuously compounded zero rates at month tenors from tenor 0, with a tz-aware `as_of`. See `src/market/curve.py`.
 
@@ -78,6 +84,7 @@ src/
   market/      curve.py (snapshot validation, zero curve) · providers.py (fallback chain, freshness, HMAC)
   analytics/   elasticity.py (log-log OLS, HC1, NOT_ESTIMABLE)
   verify/      invariants.py (V1–V7) · parity.py (QuantLib differential check)
+  infra/       strict_json.py (parser for every untrusted input: no NaN/Infinity/huge integers)
   app/         valuation.py (request → verified result + manifest) · pipeline.py (windows, pool, R1–R6)
                generator.py · explain.py · report.py
   main.py      CLI

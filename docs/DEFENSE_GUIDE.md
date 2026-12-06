@@ -60,9 +60,16 @@ Primary → secondary → last-good cache. Freshness is measured against the *va
 **Explain the elasticity model.** (`elasticity.py`)
 Regress ln(quantity) on ln(price) plus the benchmark yield as a control (rates move demand for every bond). The slope is the elasticity. I use HC1 robust standard errors because noise varies with price. If there are fewer than 30 points, no price variation, or collinear controls, it returns NOT_ESTIMABLE instead of inventing a number. **Validation:** in 500 simulated markets with a known true elasticity, the 95% CI contained the truth 94.6% of the time. It never changes fair value; it answers "how much more demand if we price 0.5% cheaper?"
 
-**Why is throughput "only" 3,000/s?** Cost is about 273 µs + 10 µs per cash flow, linear in flows. A 40-year monthly bond has 480 flows. In valuations it's about 3,000/s; in cash flows it's about 90,000/s on 2 cores. Scaling is horizontal (2.0× from 1 to 2 workers, measured) because valuations share no state. Next steps: cache schedules across runs and compile the per-flow loop.
+**Why is throughput "only" 3,000/s?** Cost is about 230 µs + 9 µs per cash flow, linear in flows. A 40-year monthly bond has 480 flows. In valuations it's about 3,300/s; in cash flows it's about 110,000/s on 2 cores. Scaling is horizontal (2.0× from 1 to 2 workers, measured) because valuations share no state. Next steps: cache schedules across runs and compile the per-flow loop.
 
 **What happens at 10×?** I measured 1M valuations (docs/BENCHMARKS.md); throughput is flat and memory is bounded by the window. Beyond that: partition by bond across machines, cache schedules, compiled kernel.
+
+**What is an ex-coupon period?** (`schedule.py`, `CashFlow.trading_ex`)
+Issuers fix who gets a coupon some days before paying it (the record date). If you settle on or after payment − N days, the seller still receives that coupon. So the coupon is dropped from the buyer's flows (it still advances the discount clock, exactly as QuantLib does), and accrued becomes **negative**: minus the interest from settlement to the coupon date, because the seller is paid for days they no longer own the bond. Verified against QuantLib's `exCouponPeriod` for every day count and frequency, day by day across the window.
+
+**How do I know a run's output wasn't edited?** `report.json` stores SHA-256 of the requests, the market snapshot and `valuations.jsonl`; `python -m src.main verify` re-hashes them (exit 1 on mismatch). `results_digest` hashes only deterministic fields, so two runs on the same inputs must give the same digest on any worker count. A test runs 1 vs 2 workers and asserts that.
+
+**What did fuzzing find?** A list as `day_count` raised TypeError (unhashable) in the gateway. Earlier probes found 10⁴⁰⁰ as `face` overflowing float conversion and `frequency: 2.0` slipping through because 2.0 == 2. All are now clean REJECTED with reasons, with regression tests, and a strict JSON parser stops NaN/Infinity/huge integers at the door.
 
 ## Live-change questions
 - **Add a day count:** a function in `daycount.py` plus a `REGISTRY` entry, a golden test, and a QuantLib mapping in `verify/parity.py`.
@@ -80,3 +87,6 @@ Regress ln(quantity) on ln(price) plus the benchmark yield as a control (rates m
 4. **Settlement from a Saturday:** stepping must start from the raw date (Sat + 1 business day = Monday, not Tuesday).
 5. **Wrong bottleneck guess:** moving serialisation off the parent gave only +4%; per-flow worker cost dominated, as measured.
 6. **CLI division by zero** in the elasticity command, caught by a CLI test.
+7. **Hostile numbers:** `face: 10^400` overflowed during float conversion and `frequency: 2.0` passed the `in {1,2,4,12}` check. Found by a hostile-input probe; now range-checked before conversion, and frequency must be a real int.
+8. **Fuzz find:** `"day_count": []` crashed with TypeError (a list can't be looked up in a dict). The fuzz test allows zero internal errors.
+9. **Overstated doc claim:** the docs said output was "byte-identical" for any worker count. Hashing showed `valuations.jsonl` differs by the measured latency field. The claim was corrected, and `results_digest` now proves the part that is identical.

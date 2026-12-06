@@ -19,12 +19,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from ..infra import strict_json
 from .curve import InvalidSnapshot, MarketSnapshot, canonical, parse_snapshot
 
 OK, STALE_DATA, DATA_UNAVAILABLE = "OK", "STALE_DATA", "DATA_UNAVAILABLE"
@@ -50,9 +50,9 @@ def _load(path: Path, key: bytes | None) -> MarketSnapshot:
     if path.stat().st_size > MAX_FILE_BYTES:
         raise InvalidSnapshot("file larger than 1 MB")
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = strict_json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, UnicodeDecodeError):
-        raise InvalidSnapshot("not valid JSON") from None
+        raise InvalidSnapshot("not valid JSON (strict: no NaN/Infinity/huge integers)") from None
     if key is not None:
         sig = raw.get("signature") if isinstance(raw, dict) else None
         if not isinstance(sig, str) or not hmac.compare_digest(sig, sign(raw, key)):

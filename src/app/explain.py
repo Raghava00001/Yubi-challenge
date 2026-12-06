@@ -22,15 +22,15 @@ def explain(request: dict, result: dict) -> dict:
     base = 1 + y / f
     rows = []
     dirty = result["dirty_price"]
-    for cf, t in zip(ft.flows, ft.times, strict=True):
+    for cf, t, amt in zip(ft.flows, ft.times, ft.amounts, strict=True):
         df = base ** (-f * t)
-        pv = per100(bond, cf.amount * df)
+        pv = per100(bond, amt * df)
         rows.append({
-            "kind": cf.kind,
+            "kind": "coupon (ex: paid to seller)" if cf.trading_ex(settle) else cf.kind,
             "accrual_start": cf.accrual_start.isoformat() if cf.accrual_start else "",
             "accrual_end": cf.accrual_end.isoformat() if cf.accrual_end else "",
             "payment_date": cf.payment_date.isoformat(),
-            "amount_per100": per100(bond, cf.amount),
+            "amount_per100": per100(bond, amt),
             "t": t,
             "discount_factor": df,
             "pv_per100": pv,

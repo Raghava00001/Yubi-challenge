@@ -5,6 +5,7 @@
     python -m src.main evaluate --requests r.jsonl --market-dir m/ --valuation-time 2026-12-04T18:00:00+05:30
     python -m src.main price examples/request.json   # one bond, full calculation trace
     python -m src.main elasticity examples/demand_history.json
+    python -m src.main verify                   # re-hash out/ against report.json (tamper check)
 
 Exit codes: 0 ok · 1 a run invariant failed · 2 invalid input / configuration.
 """
@@ -12,6 +13,7 @@ Exit codes: 0 ok · 1 a run invariant failed · 2 invalid input / configuration.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -26,6 +28,7 @@ from .app import generator, report
 from .app.explain import explain
 from .app.pipeline import iter_lines, run_batch
 from .app.valuation import ENGINE_VERSION, EngineConfig, value_request
+from .infra import strict_json
 from .market.providers import key_from_env, resolve_market_data
 
 
@@ -70,6 +73,35 @@ def _market(market_dir: Path, valuation_time: datetime, max_age_h: float) -> tup
     return md, info
 
 
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _verify(out: Path) -> int:
+    """Re-hash a run's files against its report.json: detects edits made after the run."""
+    try:
+        prov = json.loads((out / "report.json").read_text())["meta"]["provenance"]
+    except (OSError, ValueError, KeyError) as ex:
+        print(f"cannot read provenance: {type(ex).__name__}", file=sys.stderr)
+        return 2
+    checks = {"valuations.jsonl": (out / "valuations.jsonl", prov["valuations_sha256"])}
+    meta_req = json.loads((out / "report.json").read_text())["meta"]["requests_file"]
+    if prov.get("requests_sha256") and Path(meta_req).exists():
+        checks["requests"] = (Path(meta_req), prov["requests_sha256"])
+    bad = 0
+    for name, (path, want) in checks.items():
+        got = _file_sha256(path) if path.exists() else "missing"
+        ok = got == want
+        bad += not ok
+        print(f"{'ok      ' if ok else 'MISMATCH'} {name}  {got[:16]}…")
+    print(f"results_digest {prov['results_digest'][:16]}… (compare across runs: same inputs must give the same digest)")
+    return 0 if bad == 0 else 1
+
+
 def _evaluate(requests: Path, market_dir: Path, vt: datetime, max_age: float, out: Path, workers: int,
               allow_stale: bool, history: dict, seed: int) -> int:  # fmt: skip
     t0 = time.perf_counter()
@@ -83,7 +115,14 @@ def _evaluate(requests: Path, market_dir: Path, vt: datetime, max_age: float, ou
         raw, res = br.showcase
         showcase = {"request": raw, "result": res, "explain": explain(raw, res)}
     meta = {"engine": ENGINE_VERSION, "requests_file": str(requests), "valuation_time": vt.isoformat(), "workers": workers,
-            "python": sys.version.split()[0], "cpus": os.cpu_count(), "wall_s": round(time.perf_counter() - t0, 2)}  # fmt: skip
+            "python": sys.version.split()[0], "cpus": os.cpu_count(), "wall_s": round(time.perf_counter() - t0, 2),
+            "provenance": {
+                "requests_sha256": None if str(requests) == "-" else _file_sha256(requests),
+                "market_snapshot_sha256": minfo.get("sha256"),
+                "valuations_sha256": br.output_sha256,
+                "results_digest": br.results_digest,
+                "numpy": np.__version__,
+            }}  # fmt: skip
     report.write(out, br, m, meta, minfo, el, showcase)
     _summary(br, m, minfo, el, out, meta)
     return 0 if br.ok else 1
@@ -145,10 +184,15 @@ def main(argv: list[str] | None = None) -> int:
     el = sub.add_parser("elasticity", help="estimate demand elasticity from a history file")
     el.add_argument("history", type=Path)
 
+    v = sub.add_parser("verify", help="re-hash a finished run's files against its report.json")
+    v.add_argument("--out", type=Path, default=Path("out"))
+
     a = ap.parse_args(argv)
+    if a.cmd == "verify":
+        return _verify(a.out)
     if a.cmd == "price":
         try:
-            raw = json.loads(a.request.read_text())
+            raw = strict_json.loads(a.request.read_text())
         except (OSError, ValueError) as ex:
             print(f"cannot read request: {ex}", file=sys.stderr)
             return 2
@@ -160,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res["status"] == "OK" else 2
     if a.cmd == "elasticity":
         try:
-            hist = json.loads(a.history.read_text())
+            hist = strict_json.loads(a.history.read_text())
         except (OSError, ValueError) as ex:
             print(f"cannot read history: {ex}", file=sys.stderr)
             return 2
@@ -187,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError:
         print("--valuation-time must be ISO 8601 with a UTC offset", file=sys.stderr)
         return 2
-    hist = json.loads(a.demand_history.read_text()) if a.demand_history else {}
+    hist = strict_json.loads(a.demand_history.read_text()) if a.demand_history else {}
     return _evaluate(a.requests, a.market_dir, vt, a.max_age_hours, a.out, a.workers, a.allow_stale, hist, a.seed)
 
 

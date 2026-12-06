@@ -82,7 +82,8 @@ def flow_times(bond: BondSpec, settle: date) -> FlowTimes:
         t += _step_time(cf, bond.day_count, settle, last)
         times.append(t)
         last = cf.payment_date
-    return FlowTimes(future, tuple(times), tuple(cf.amount for cf in future))
+    # an ex-coupon flow still advances the stepwise clock but pays this buyer nothing (as QuantLib)
+    return FlowTimes(future, tuple(times), tuple(0.0 if cf.trading_ex(settle) else cf.amount for cf in future))
 
 
 def _check_yield(y: float, f: int) -> None:

@@ -58,6 +58,8 @@ def random_bond(rng: random.Random, i: int, valuation: date) -> dict:
         "end_of_month": rng.random() < 0.5,
         "settlement_days": rng.choice([0, 1, 1, 2, 3]),
         "holidays": holidays,
+        # a record-date rule on 1 bond in 5 (index-based, so the RNG stream is unchanged)
+        **({"ex_coupon_days": (7, 15)[i % 2]} if i % 5 == 3 else {}),
     }
 
 

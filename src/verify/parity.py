@@ -57,7 +57,8 @@ def ql_bond(b: BondSpec) -> Any:
     sched = ql.Schedule(_qd(b.issue_date), _qd(b.maturity_date), ql.Period(getattr(ql, _FREQ[b.frequency])),
                         ql.NullCalendar(), ql.Unadjusted, ql.Unadjusted, ql.DateGeneration.Backward, b.end_of_month)  # fmt: skip
     return ql.FixedRateBond(b.settlement_days, b.face, sched, [b.coupon_rate], _dc(b.day_count),
-                            getattr(ql, _BDC[b.payment_convention.value]), b.redemption_pct, _qd(b.issue_date), cal)  # fmt: skip
+                            getattr(ql, _BDC[b.payment_convention.value]), b.redemption_pct, _qd(b.issue_date), cal,
+                            ql.Period(b.ex_coupon_days, ql.Days), ql.NullCalendar(), ql.Unadjusted, False)  # fmt: skip
 
 
 def check(request: dict, result: dict, curve: ZeroCurve | None) -> dict[str, float]:

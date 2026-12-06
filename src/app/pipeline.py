@@ -23,6 +23,7 @@ R6 parity         a sample agrees with QuantLib within tolerance (SKIPPED, not
 
 from __future__ import annotations
 
+import hashlib
 import json
 import multiprocessing as mp
 import os
@@ -37,6 +38,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from ..domain.schedule import cash_flows
+from ..infra import strict_json
 from ..market.providers import MarketData
 from ..pricing.kernel import flow_times
 from ..verify import parity
@@ -62,9 +64,9 @@ def _one(line: str) -> tuple[dict, dict | None]:
     if len(line) > MAX_LINE:
         return {"request_id": None, "status": "REJECTED", "reason": "request larger than 1 MB"}, None
     try:
-        raw = json.loads(line)
-    except (ValueError, RecursionError):
-        return {"request_id": None, "status": "REJECTED", "reason": "invalid JSON"}, None
+        raw = strict_json.loads(line)
+    except strict_json.StrictJSONError as e:
+        return {"request_id": None, "status": "REJECTED", "reason": str(e)}, None
     t = time.perf_counter_ns()
     try:
         res = value_request(raw, _market, _cfg)
@@ -122,6 +124,11 @@ class BatchResult:
     timings: dict[str, float] = field(default_factory=dict)
     showcase: tuple[dict, dict] | None = None
     adversarial: Counter = field(default_factory=Counter)
+    # provenance: output_sha256 is the exact bytes written (tamper evidence for this run);
+    # results_digest covers only deterministic fields (id, status, result hash or reason), so two
+    # runs on the same inputs must agree on it whatever the worker count or machine speed.
+    output_sha256: str = ""
+    results_digest: str = ""
 
     @property
     def ok(self) -> bool:
@@ -162,6 +169,7 @@ def run_batch(
         return [_chunk(c) for c in chunks]
 
     seen: set[str] = set()
+    out_h, digest_h = hashlib.sha256(), hashlib.sha256()
     expect_next = 0
     recheck: list[tuple[dict, str]] = []
     parity_pairs: list[tuple[dict, dict]] = []
@@ -191,10 +199,14 @@ def run_batch(
                             seen.add(rid)
                         _account(br, summ, raw, res, recheck, parity_pairs)
                         fh.write(text + "\n")
+                        out_h.update(text.encode() + b"\n")
+                        key = summ.get("hash") or summ.get("reason")
+                        digest_h.update(f"{idx}\t{rid}\t{summ['status']}\t{key}\n".encode())
     finally:
         if pool is not None:
             pool.shutdown(wait=True)
     br.timings["value_s"] = time.perf_counter() - t0
+    br.output_sha256, br.results_digest = out_h.hexdigest(), digest_h.hexdigest()
     _run_invariants(br, expect_next, recheck, parity_pairs, market, cfg)
     return br
 
