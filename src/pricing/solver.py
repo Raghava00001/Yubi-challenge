@@ -35,6 +35,15 @@ class YieldResult:
     yield_precision: float | None = None  # tolerance / |dP/dy|: how tightly the price pins the yield
 
 
+def _price_or_inf(ft: FlowTimes, y: float, f: int) -> float:
+    """Price at y; +inf where it overflows. Overflow only happens far below any root (huge
+    discount factors), so +inf is the correct ordering for bracketing and bisection."""
+    try:
+        return npv_from_yield(ft, y, f)
+    except OverflowError:
+        return math.inf
+
+
 def _precision(ft: FlowTimes, y: float, f: int, tol: float) -> float | None:
     _, dp, _ = npv_and_derivatives(ft, y, f)
     return tol / abs(dp) if dp else None
@@ -75,24 +84,24 @@ def solve_yield(
         y = y_new
 
     # 2) Bracketed bisection fallback
+    # Every price evaluation below goes through _price_or_inf: a mid-point deep in negative
+    # yields used to raise OverflowError out of the solver (1.2% of long monthly bonds at
+    # extreme prices in a 20k random sweep).
     lo, hi = floor * 0.999, 0.10
-    try:
-        p_lo = npv_from_yield(ft, lo, f)
-    except (ValueError, OverflowError):
-        p_lo = math.inf
+    p_lo = _price_or_inf(ft, lo, f)
     if not p_lo > target_npv:
         return YieldResult("NOT_CONVERGED", None, "none", 0, None, True)
-    p_hi = npv_from_yield(ft, hi, f)
+    p_hi = _price_or_inf(ft, hi, f)
     expand = 0
     while p_hi > target_npv and expand < 60:
         hi = hi * 2 + 0.1
-        p_hi = npv_from_yield(ft, hi, f)
+        p_hi = _price_or_inf(ft, hi, f)
         expand += 1
     if p_hi > target_npv:
         return YieldResult("NOT_CONVERGED", None, "none", expand, None, True)
     for it in range(1, max_bisect + 1):
         mid = 0.5 * (lo + hi)
-        r = npv_from_yield(ft, mid, f) - target_npv
+        r = _price_or_inf(ft, mid, f) - target_npv
         if abs(r) <= tol or hi - lo < 1e-15:
             if abs(r) <= tol:
                 return YieldResult("OK", mid, "bisection", it, abs(r), True, _precision(ft, mid, f, tol))

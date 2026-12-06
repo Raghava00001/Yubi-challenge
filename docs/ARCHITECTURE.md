@@ -49,7 +49,7 @@ The mathematical core (L2–L5) is pure Python plus numpy: no I/O, no clocks, no
 | Frequencies | 1, 2, 4, 12 | — | — |
 | Business-day conventions | Unadjusted, Following, ModifiedFollowing, Preceding | payment dates only; accrual stays unadjusted | ✅ |
 | Schedules | backward from maturity, EOM rule, short front stub | — | ✅ dates identical |
-| Ex-coupon (record date) | `ex_coupon_days` (calendar days before the payment date) | settling on/after the ex-date: coupon dropped from the buyer's flows, accrued negative | ✅ `exCouponPeriod`, 7 day counts × 4 frequencies, inside and around the window, yield and curve |
+| Ex-coupon (record date) | `ex_coupon_days` (calendar days before the payment date; must be shorter than the coupon period) | settling on/after the ex-date: coupon dropped from the buyer's flows, accrued negative | ✅ `exCouponPeriod`, 7 day counts × 4 frequencies, inside and around the window, yield and curve |
 | Not supported (rejected) | floating/inflation/amortising bonds, business-day ex-coupon periods, long front stubs, call/put | — | — |
 
 The differential test compared 130,000 random date pairs per day count and found max difference 0, and thousands of random bonds agreed to ~1e-12 per 100.
@@ -63,7 +63,9 @@ The differential test compared 130,000 random date pairs per day count and found
 | Market data | only stale data | **STALE_DATA**: curve valuations refused (yields still priced) unless `--allow-stale`, then stamped STALE | state + per-result `curve.state` |
 | Market data | nothing usable | DATA_UNAVAILABLE: curve block omitted, yield valuations continue | state |
 | Curve | bond beyond last pillar | CURVE_DOES_NOT_COVER (no extrapolation) | per-result |
+| Curve | request dated a different day from the curve | CURVE_DATE_MISMATCH: curve fair value refused, yield valuation still returned | per-result |
 | Solver | Newton leaves domain or stalls | verified bisection | `solver.method`, `fallback_used` |
+| Solver | Newton step or bisection mid-point overflows (deep negative yields on long bonds) | treated as price = +∞, which keeps the bracket ordered | `solver.method` |
 | Solver | no bracket / no verified root | NOT_CONVERGED, **no number** | status |
 | Verification | any V1–V7 fails | INVARIANT_VIOLATION, numbers withheld | status + violations |
 | Worker process | killed (OOM, segfault, even mid-message) or stalled past `chunk_timeout` | its chunk re-runs on a fresh worker; if that dies too, or respawns run out, in-process | `degraded` |
@@ -77,13 +79,13 @@ The differential test compared 130,000 random date pairs per day count and found
 | Threat | Mitigation |
 |---|---|
 | Malformed term sheets | strict schema; missing conventions rejected; dates, ranges and types validated; 100-year tenor cap |
-| Malicious input files | strict parser on every untrusted file (NaN/Infinity/>15-digit integers refused before any float conversion), dates bounded to 1900–2200, 1 MB per-line cap, JSON depth errors caught, IDs and snapshot labels printable and length-capped (no terminal escape sequences), no `eval` (enforced by a test), no formulas executed |
+| Malicious input files | strict parser on every untrusted file (NaN/Infinity/>15-digit integers refused before any float conversion), dates bounded to 1900–2200, 1 MB per-line cap enforced while reading (an oversized line never sits in memory), JSON depth errors caught, IDs and snapshot labels printable and length-capped (no terminal escape sequences), no `eval` (enforced by a test), no formulas executed |
 | Bad command-line arguments | every numeric option range-checked (NaN, negatives, zero workers refused); missing files are a clean exit 2, never a traceback |
 | Manipulated market data | range checks (−5%…50%), strictly increasing tenors, tz-aware `as_of`, future-dated rejected, optional **HMAC signature** (`MARKET_DATA_KEY`) |
 | Stale data silently used | freshness measured against the valuation time; STALE_DATA explicit |
 | Resource exhaustion | requests are read in 20k windows; the only per-request state kept for the whole run is the seen-id set (exact duplicate detection) and two compact arrays; per-call cost O(flows), holiday list ≤ 5,000, tenor ≤ 100 years |
 | Dependency compromise | full transitive pin, `--no-deps` install, `pip check`, minimal image, non-root, `--network none --cap-drop ALL` |
-| Output tampering | each result carries context and result SHA-256; the run re-values a sample and compares hashes; `report.json` records SHA-256 of inputs and outputs and `verify` re-checks them |
+| Output tampering | each result carries context and result SHA-256; the run re-values a sample and compares hashes; `report.json` records SHA-256 of inputs and outputs and `verify` re-checks them. With `MARKET_DATA_KEY` set, that provenance block is HMAC-signed, so rewriting outputs *and* their recorded hashes is caught too |
 | Information leakage | dashboard is static with a CSP `default-src 'none'`; values are HTML-escaped |
 
 ## Invariants

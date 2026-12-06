@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -21,6 +22,7 @@ import sys
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -30,7 +32,7 @@ from .app.explain import explain
 from .app.pipeline import iter_lines, run_batch
 from .app.valuation import ENGINE_VERSION, EngineConfig, value_request
 from .infra import strict_json
-from .market.providers import key_from_env, resolve_market_data
+from .market.providers import key_from_env, resolve_market_data, sign
 
 
 def _segment_series(d: object) -> tuple[list, list, list | None] | None:
@@ -99,23 +101,41 @@ def _file_sha256(path: Path) -> str:
 
 
 def _verify(out: Path) -> int:
-    """Re-hash a run's files against its report.json: detects edits made after the run."""
+    """Re-hash a run's files against its report.json (exit 1 on any mismatch, 2 if unreadable).
+
+    Without MARKET_DATA_KEY this detects edits to the outputs. With the key, the provenance
+    block is HMAC-signed at the end of the run, so editing the outputs *and* the recorded
+    hashes is detected too; an unsigned report then fails.
+    """
     try:
-        prov = json.loads((out / "report.json").read_text())["meta"]["provenance"]
-    except (OSError, ValueError, KeyError) as ex:
-        print(f"cannot read provenance: {type(ex).__name__}", file=sys.stderr)
+        meta = json.loads((out / "report.json").read_text(encoding="utf-8"))["meta"]
+        prov = meta["provenance"]
+        want_vals, digest = str(prov["valuations_sha256"]), str(prov["results_digest"])
+    except (OSError, ValueError, KeyError, TypeError) as ex:
+        print(f"cannot read provenance from {out / 'report.json'}: {type(ex).__name__}", file=sys.stderr)
         return 2
-    checks = {"valuations.jsonl": (out / "valuations.jsonl", prov["valuations_sha256"])}
-    meta_req = json.loads((out / "report.json").read_text())["meta"]["requests_file"]
-    if prov.get("requests_sha256") and Path(meta_req).exists():
-        checks["requests"] = (Path(meta_req), prov["requests_sha256"])
+    checks = [("valuations.jsonl", out / "valuations.jsonl", want_vals)]
+    req = Path(str(meta.get("requests_file", "")))
+    if prov.get("requests_sha256"):
+        if req.is_file():
+            checks.append(("requests", req, str(prov["requests_sha256"])))
+        else:
+            print(f"skipped  requests  ({req} not found from here)")
     bad = 0
-    for name, (path, want) in checks.items():
-        got = _file_sha256(path) if path.exists() else "missing"
+    for name, path, want in checks:
+        got = _file_sha256(path) if path.is_file() else "missing"
         ok = got == want
         bad += not ok
         print(f"{'ok      ' if ok else 'MISMATCH'} {name}  {got[:16]}…")
-    print(f"results_digest {prov['results_digest'][:16]}… (compare across runs: same inputs must give the same digest)")
+    key = key_from_env()
+    if key is not None:
+        sig = prov.get("signature")
+        ok = isinstance(sig, str) and hmac.compare_digest(sig, sign(prov, key))
+        bad += not ok
+        print(f"{'ok      ' if ok else 'MISMATCH'} provenance signature (MARKET_DATA_KEY)")
+    elif "signature" in prov:
+        print("skipped  provenance signature (set MARKET_DATA_KEY to check it)")
+    print(f"results_digest {digest[:16]}… (compare across runs: same inputs must give the same digest)")
     return 0 if bad == 0 else 1
 
 
@@ -131,15 +151,19 @@ def _evaluate(requests: Path, market_dir: Path, vt: datetime, max_age: float, ou
     if br.showcase:
         raw, res = br.showcase
         showcase = {"request": raw, "result": res, "explain": explain(raw, res)}
+    prov: dict[str, Any] = {
+        "requests_sha256": None if str(requests) == "-" else _file_sha256(requests),
+        "market_snapshot_sha256": minfo.get("sha256"),
+        "valuations_sha256": br.output_sha256,
+        "results_digest": br.results_digest,
+        "numpy": np.__version__,
+    }
+    key = key_from_env()
+    if key is not None:  # with a key, the hashes themselves can't be edited without detection
+        prov["signature"] = sign(prov, key)
     meta = {"engine": ENGINE_VERSION, "requests_file": str(requests), "valuation_time": vt.isoformat(), "workers": workers,
             "python": sys.version.split()[0], "cpus": os.cpu_count(), "wall_s": round(time.perf_counter() - t0, 2),
-            "provenance": {
-                "requests_sha256": None if str(requests) == "-" else _file_sha256(requests),
-                "market_snapshot_sha256": minfo.get("sha256"),
-                "valuations_sha256": br.output_sha256,
-                "results_digest": br.results_digest,
-                "numpy": np.__version__,
-            }}  # fmt: skip
+            "provenance": prov}  # fmt: skip
     report.write(out, br, m, meta, minfo, el, showcase)
     _summary(br, m, minfo, el, out, meta)
     return 0 if br.ok else 1
@@ -243,10 +267,14 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError) as ex:
             print(f"cannot read request: {ex}", file=sys.stderr)
             return 2
-        res = value_request(raw, None)
-        out = {"result": res}
-        if res["status"] == "OK":
-            out["trace"] = explain(raw, res)
+        try:
+            res = value_request(raw, None)
+            out = {"result": res}
+            if res["status"] == "OK":
+                out["trace"] = explain(raw, res)
+        except Exception as ex:  # same last line of defence as the batch pipeline
+            print(f"internal error: {type(ex).__name__}", file=sys.stderr)
+            return 1
         print(json.dumps(out, indent=2, default=str))
         return 0 if res["status"] == "OK" else 2
     if a.cmd == "elasticity":

@@ -11,7 +11,7 @@ a fresh worker, then in-process. An unexpected exception on one request becomes 
 record, never a lost one.
 
 Run-level invariants (exit code 1 if any fails):
-R1 exactly-once   every input line yields exactly one result line, in order
+R1 exactly-once   every non-blank input line yields exactly one result line, in order
 R2 unique         a duplicate request_id is rejected; the first occurrence wins
 R3 verified       every OK result passed per-valuation invariants V1-V7
 R4 deterministic  a sample of OK results is re-valued from scratch (caches cleared)
@@ -278,11 +278,23 @@ def _run_invariants(br: BatchResult, n_out: int, recheck: list, parity_pairs: li
 
 
 def iter_lines(path: Path | str) -> Iterator[str]:
+    """Yield the non-blank lines of a JSONL file or stdin, never holding more than MAX_LINE + 1
+    characters of one line in memory. A longer line is yielded truncated to MAX_LINE + 1, so it
+    still gets exactly one result ("request larger than 1 MB"); the rest of it is skipped in
+    bounded pieces. (Plain `for line in fh` loaded a whole 200 MB line first: 893 MB peak RSS.)
+    """
     import sys
 
     fh: IO[str] = sys.stdin if str(path) == "-" else open(path, encoding="utf-8", errors="replace")  # noqa: SIM115
     try:
-        for line in fh:
+        while True:
+            line = fh.readline(MAX_LINE + 1)
+            if not line:
+                return
+            if len(line) > MAX_LINE and not line.endswith("\n"):
+                rest = line
+                while rest and not rest.endswith("\n"):  # discard the remainder, 1 MB at a time
+                    rest = fh.readline(MAX_LINE)
             if line.strip():
                 yield line
     finally:

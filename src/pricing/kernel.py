@@ -115,11 +115,16 @@ def npv_and_derivatives(ft: FlowTimes, y: float, f: int) -> tuple[float, float, 
     base = 1.0 + y / f
     t = ft.t_arr
     b = _discounted(ft, base, f)
-    bt = b * t
+    try:  # the products can overflow even when the discount factors didn't (seen at extreme Newton steps)
+        with np.errstate(over="raise", invalid="raise"):
+            bt = b * t
+            d2 = bt * (f * t + 1.0)
+    except FloatingPointError:
+        raise OverflowError("derivative overflow") from None
     return (
         math.fsum(b.tolist()),
         -math.fsum(bt.tolist()) / base,
-        math.fsum((bt * (f * t + 1.0)).tolist()) / (f * base * base),
+        math.fsum(d2.tolist()) / (f * base * base),
     )
 
 

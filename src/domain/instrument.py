@@ -16,6 +16,7 @@ from .dates import BusinessCalendar, BusinessDayConvention, ConventionError
 from .daycount import REGISTRY
 
 FREQUENCIES = {1: "Annual", 2: "Semiannual", 4: "Quarterly", 12: "Monthly"}
+SHORTEST_PERIOD_DAYS = {1: 365, 2: 181, 4: 89, 12: 28}  # e.g. a February coupon month
 MAX_TENOR_YEARS = 100
 REQUIRED = ("bond_id", "face", "coupon_rate", "frequency", "issue_date", "maturity_date", "day_count",
             "payment_convention", "end_of_month", "settlement_days")  # fmt: skip
@@ -112,6 +113,9 @@ def bond_from_dict(raw: Any) -> BondSpec:
     xc = raw.get("ex_coupon_days", 0)
     if type(xc) is not int or not 0 <= xc <= 31:
         raise InvalidTermSheet("ex_coupon_days must be an integer in [0, 31] (calendar days)")
+    if isinstance(freq, int) and freq in SHORTEST_PERIOD_DAYS and xc >= SHORTEST_PERIOD_DAYS[freq]:
+        # a record date before the previous payment would strip two coupons at once (monthly, February)
+        raise InvalidTermSheet(f"ex_coupon_days must be shorter than the coupon period ({SHORTEST_PERIOD_DAYS[freq]} days)")
     issue, maturity = _date(raw, "issue_date"), _date(raw, "maturity_date")
     if maturity <= issue:
         raise InvalidTermSheet("maturity_date must be after issue_date")

@@ -16,7 +16,7 @@ make run      # build the image, generate 100k valuation requests, value, verify
 - **Measured, reproducible runs.** 100k valuations in about 31–35 s on 2 vCPU (plus ~3 s data generation). Results are identical for any worker count (only the measured `latency_us` field differs), proven by a `results_digest` in `report.json`; `verify` re-hashes a run's files to detect later edits.
 - **Hostile input is rejected, not crashed on.** A strict JSON parser refuses NaN, Infinity and integers over 15 digits; fuzz tests push mutated requests (1,500 cases) and market files (800) through the engine and allow zero internal errors; every command-line argument is range-checked.
 - **A dying worker can't hang a run.** Workers have private pipes and a watchdog; tests kill one mid-send, stall one, and kill one repeatedly, and the output still matches an undisturbed run.
-- **Tests:** 198 tests (unit, golden, property-based, metamorphic, differential, fuzz, architecture, system and fault-injection) at 95% line coverage; the worker loop runs in child processes, which coverage does not count. ruff and mypy are clean.
+- **Tests:** 218 tests (unit, golden, property-based, metamorphic, differential, fuzz, architecture, system and fault-injection) at 95% line coverage; the worker loop runs in child processes, which coverage does not count. ruff and mypy are clean.
 
 ## How a request flows
 
@@ -35,7 +35,7 @@ make run      # build the image, generate 100k valuation requests, value, verify
         │
         ▼
  pricing/kernel ──► pricing/solver (Newton -> verified bisection -> NOT_CONVERGED)
-        │      └──► pricing/curve_pricing (fair value, rich/cheap spread; no extrapolation)
+        │      └──► pricing/curve_pricing (fair value, rich/cheap spread; same-day curve, no extrapolation)
         ▼
  verify/invariants   V1–V7 on every result; a failure withholds the numbers
         │
@@ -66,7 +66,7 @@ The layer rules in this picture are enforced by `tests/unit/test_architecture.py
 | Streaming from stdin | same `results_digest` as the file run |
 | Worker processes SIGKILLed 3 times mid-run | every line answered once; same `results_digest` as an undisturbed run |
 | Ctrl-C mid-run | exit 130, no traceback, no orphan worker processes |
-| Output edited after the run | `verify` exits 1 |
+| Output edited after the run | `verify` exits 1 (with `MARKET_DATA_KEY`, also when the recorded hashes were rewritten to match) |
 | `price` on a bond; on an ex-coupon settlement; with `"30/360"` | trace sums to the dirty price; negative accrued; refused (exit 2) |
 | `elasticity` | estimates with 95% confidence intervals |
 
@@ -122,7 +122,7 @@ Exit codes: `0` ok · `1` a run invariant failed · `2` invalid input or configu
           "holidays": ["2026-12-25"], "redemption_pct": 100, "ex_coupon_days": 0}}
 ```
 
-`quote.type` is `yield` (decimal, compounded at the coupon frequency) or `clean_price` (per 100). Every convention field is **required**; nothing is assumed. Optional: `holidays`, `redemption_pct` (default 100), `ex_coupon_days` (calendar days before payment, 0–31; default 0 = no record date). Day counts: `ACT/360`, `ACT/365F`, `30/360 BB`, `30/360 US`, `30E/360`, `ACT/ACT ISDA`, `ACT/ACT ICMA`.
+`quote.type` is `yield` (decimal, compounded at the coupon frequency) or `clean_price` (per 100). Every convention field is **required**; nothing is assumed. Optional: `holidays`, `redemption_pct` (default 100), `ex_coupon_days` (calendar days before payment, 0–31 and shorter than the coupon period; default 0 = no record date). Day counts: `ACT/360`, `ACT/365F`, `30/360 BB`, `30/360 US`, `30E/360`, `ACT/ACT ISDA`, `ACT/ACT ICMA`.
 
 Market snapshots (`primary.json`, `secondary.json`) hold continuously compounded zero rates at month tenors from tenor 0, with a tz-aware `as_of`. See `src/market/curve.py`.
 

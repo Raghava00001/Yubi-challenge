@@ -148,7 +148,7 @@ def _value(rid: str, bond: BondSpec, trade: date, qtype: str, qv: float, market:
         dy = bp * 1e-4
         approx = dirty * (1 - risk.modified_duration * dy + 0.5 * risk.convexity * dy * dy)
         scenarios.append({"shift_bp": bp, "dirty": full, "change": full - dirty, "dur_cvx_error": approx - full})
-    curve = _curve_block(bond, settle, y, market, cfg)
+    curve = _curve_block(bond, trade, settle, y, market, cfg)
     result = {
         "settlement_date": settle.isoformat(),
         "yield": y,
@@ -194,13 +194,17 @@ def _value(rid: str, bond: BondSpec, trade: date, qtype: str, qv: float, market:
     }
 
 
-def _curve_block(bond: BondSpec, settle: date, y: float, market: MarketData | None, cfg: EngineConfig) -> dict:
+def _curve_block(bond: BondSpec, trade: date, settle: date, y: float, market: MarketData | None, cfg: EngineConfig) -> dict:
     if market is None or market.snapshot is None:
         return {"state": "DATA_UNAVAILABLE"}
     if market.state == STALE_DATA and not cfg.allow_stale:
         return {"state": "STALE_DATA", "note": "curve valuation refused: stale market data (allow_stale is off)"}
     if market.state not in (MD_OK, STALE_DATA):
         return {"state": market.state}
+    if trade != market.snapshot.curve.valuation_date:
+        # the run-level check ties the curve to the valuation date; a request dated another day
+        # would otherwise be valued off a curve from a different day without any flag
+        return {"state": "CURVE_DATE_MISMATCH", "note": f"curve is for {market.snapshot.curve.valuation_date}, trade is {trade}"}
     try:
         cd = curve_dirty_price(bond, settle, market.snapshot.curve)
     except CurveDoesNotCover as e:
