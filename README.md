@@ -15,7 +15,7 @@ make run      # build the image, generate 100k valuation requests, value, verify
 - **Record dates (ex-coupon periods)** as on UK gilts and Indian G-secs: the coupon leaves the buyer's flows and accrued turns negative, matched to QuantLib's `exCouponPeriod` across all 7 day counts and 4 frequencies.
 - **Measured, reproducible runs.** 100k valuations in about 31–35 s on 2 vCPU (plus ~3 s data generation). Results are identical for any worker count (only the measured `latency_us` field differs), proven by a `results_digest` in `report.json`; `verify` re-hashes a run's files to detect later edits.
 - **Hostile input can't crash it.** A strict JSON parser refuses NaN, Infinity and integers over 15 digits; a 1,500-case fuzz test feeds mutated requests through the gateway and allows zero internal errors.
-- **Tests:** 178 tests at 95% coverage (unit, golden, property-based, metamorphic, differential, fuzz, system and fault-injection). ruff and mypy are clean.
+- **Tests:** 186 tests (unit, golden, property-based, metamorphic, differential, fuzz, architecture, system and fault-injection) at 94% line coverage; the worker loop runs in child processes, which coverage does not count. ruff and mypy are clean.
 
 ## How a request flows
 

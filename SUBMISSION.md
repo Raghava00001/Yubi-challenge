@@ -2,7 +2,7 @@
 **Candidate Name:** CH. A S V Raghavendra Rao
 **Institution & Roll Identifier:** VIT-AP University | 23BCE7505
 **GitHub Repository Link:** https://github.com/Raghava00001/Yubi-challenge-bond
-**Target Commit Hash:** d8f57b19a2be
+**Target Commit Hash:** 1b64819fd5f3
 
 ## 1. Problem Definition
 Value fixed-rate bonds from term sheets and market data: day counts, schedules, clean/dirty prices, yields, risk, curve fair value and demand elasticity. Deterministically, fast, and verifiably correct on unseen and hostile inputs, because a wrong price is worse than none.
@@ -33,7 +33,7 @@ CLI summary; `price` prints a calculation trace; static `dashboard.html` shows i
 - **Per valuation:** V1 contiguous schedule, no flow after maturity · V2 one correct redemption · V3 clean + accrued = dirty · V4 price reconciles with independently recomputed discounted flows · V5 price strictly decreasing in yield (when all flows ≥ 0) · V6 accrued within [0, next coupon], or [−next coupon, 0] ex-coupon · V7 solved yield reproduces the quote.
 - **Per run:** R1 exactly-once · R2 unique ids · R3 verified · R4 deterministic re-check · R5 adversarial requests rejected · R6 QuantLib parity.
 
-178 tests (95% coverage): golden, property-based, metamorphic, QuantLib differential (incl. ex-coupon), leap years, stubs, extreme yields, a 1,500-case fuzz allowing zero internal errors, worker kills, stale data, and checker mutation tests.
+186 tests (94% coverage): golden, property-based, metamorphic, QuantLib differential (incl. ex-coupon), leap years, stubs, extreme yields, a 1,500-case fuzz allowing zero internal errors, worker kills, stale data, and checker mutation tests.
 
 ## 6. Empirical Benchmarks
 2 vCPU, Python 3.13, seed 42, 100k synthetic requests (all conventions, 2% adversarial).
