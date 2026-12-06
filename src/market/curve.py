@@ -14,7 +14,7 @@ import bisect
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from itertools import pairwise
 from typing import Any
@@ -35,6 +35,10 @@ class ZeroCurve:
     valuation_date: date
     times: tuple[float, ...]
     rates: tuple[float, ...]
+    # Discount factors by date. Bonds share payment dates (a 100k run makes ~3.3M lookups
+    # over ~15k distinct dates), and the curve is immutable, so a cached value is the same
+    # float the formula would give again. Excluded from equality, hashing and repr.
+    _df_cache: dict[date, float] = field(default_factory=dict, compare=False, hash=False, repr=False)
 
     @property
     def max_time(self) -> float:
@@ -56,8 +60,11 @@ class ZeroCurve:
         return r0 + (r1 - r0) * (t - t0) / (t1 - t0)
 
     def df(self, d: date) -> float:
-        t = self.time(d)
-        return math.exp(-self.zero_rate(t) * t)
+        v = self._df_cache.get(d)
+        if v is None:
+            t = self.time(d)
+            v = self._df_cache[d] = math.exp(-self.zero_rate(t) * t)
+        return v
 
 
 @dataclass(frozen=True)

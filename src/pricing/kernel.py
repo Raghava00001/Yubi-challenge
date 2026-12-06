@@ -40,7 +40,7 @@ import numpy as np
 from ..domain.dates import add_months
 from ..domain.daycount import year_fraction
 from ..domain.instrument import BondSpec
-from ..domain.schedule import CashFlow, accrued_amount, cash_flows
+from ..domain.schedule import CashFlow, accrued_amount, cash_flows_after
 
 
 @dataclass(frozen=True)
@@ -52,10 +52,15 @@ class FlowTimes:
     amounts: tuple[float, ...]
     t_arr: np.ndarray = field(repr=False, compare=False, default=None)  # type: ignore[arg-type]
     c_arr: np.ndarray = field(repr=False, compare=False, default=None)  # type: ignore[arg-type]
+    t_max: float = field(repr=False, compare=False, default=0.0)
+    log_amount_max: float = field(repr=False, compare=False, default=0.0)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "t_arr", np.asarray(self.times, dtype=np.float64))
         object.__setattr__(self, "c_arr", np.asarray(self.amounts, dtype=np.float64))
+        object.__setattr__(self, "t_max", max(self.times, default=0.0))
+        biggest = max((abs(a) for a in self.amounts), default=0.0)
+        object.__setattr__(self, "log_amount_max", math.log(biggest) if biggest > 0 else -math.inf)
 
 
 def _step_time(cf: CashFlow, day_count: str, npv_date: date, last: date) -> float:
@@ -74,7 +79,7 @@ def _step_time(cf: CashFlow, day_count: str, npv_date: date, last: date) -> floa
 
 @lru_cache(maxsize=16384)
 def flow_times(bond: BondSpec, settle: date) -> FlowTimes:
-    future = tuple(cf for cf in cash_flows(bond) if cf.payment_date > settle)
+    future = cash_flows_after(bond, settle)
     times: list[float] = []
     t = 0.0
     last = settle
@@ -91,12 +96,22 @@ def _check_yield(y: float, f: int) -> None:
         raise ValueError(f"yield {y} outside the domain (1 + y/f must be positive)")
 
 
+_LOG_LIMIT = 700.0  # e**700 ~ 1e304: a safe margin below the double overflow at ~1.8e308
+
+
+def _log_peak(ft: FlowTimes, base: float, f: int) -> float:
+    """Upper bound on log(max discounted term). Overflow is ruled out with one logarithm
+    instead of numpy's errstate context (330k context entries were ~3% of the profile)."""
+    if not ft.times:
+        return -math.inf
+    growth = -f * ft.t_max * math.log(base) if base < 1.0 else 0.0  # largest at the latest flow
+    return ft.log_amount_max + growth
+
+
 def _discounted(ft: FlowTimes, base: float, f: int) -> np.ndarray:
-    try:
-        with np.errstate(over="raise", invalid="raise"):
-            return ft.c_arr * np.power(base, -f * ft.t_arr)
-    except FloatingPointError:  # same contract as Python's float **: callers catch OverflowError
-        raise OverflowError("discount factor overflow") from None
+    if _log_peak(ft, base, f) > _LOG_LIMIT:  # same contract as Python's float **
+        raise OverflowError("discount factor overflow")
+    return ft.c_arr * np.power(base, -f * ft.t_arr)
 
 
 def npv_from_yield(ft: FlowTimes, y: float, f: int) -> float:
@@ -115,12 +130,11 @@ def npv_and_derivatives(ft: FlowTimes, y: float, f: int) -> tuple[float, float, 
     base = 1.0 + y / f
     t = ft.t_arr
     b = _discounted(ft, base, f)
-    try:  # the products can overflow even when the discount factors didn't (seen at extreme Newton steps)
-        with np.errstate(over="raise", invalid="raise"):
-            bt = b * t
-            d2 = bt * (f * t + 1.0)
-    except FloatingPointError:
-        raise OverflowError("derivative overflow") from None
+    # the products can overflow even when the discount factors didn't (seen at extreme Newton steps)
+    if t.size and _log_peak(ft, base, f) + math.log(ft.t_max * (f * ft.t_max + 1.0) + 1.0) > _LOG_LIMIT:
+        raise OverflowError("derivative overflow")
+    bt = b * t
+    d2 = bt * (f * t + 1.0)
     return (
         math.fsum(b.tolist()),
         -math.fsum(bt.tolist()) / base,

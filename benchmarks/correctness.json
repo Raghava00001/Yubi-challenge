@@ -35,7 +35,7 @@
     "loosely_pinned_yields": 59,
     "max_abs_diff_vs_quantlib_yield": 0.0036798297532424362,
     "max_abs_diff_vs_quantlib_yield_well_conditioned": 1.7105067362521709e-10,
-    "ours_us_per_solve": 68.48645320004607,
-    "quantlib_us_per_solve": 123.23050840001883
+    "ours_us_per_solve": 52.81423640101366,
+    "quantlib_us_per_solve": 107.30694720007251
   }
 }

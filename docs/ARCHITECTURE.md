@@ -29,7 +29,7 @@ The mathematical core (L2–L5) is pure Python plus numpy: no I/O, no clocks, no
 | Own pricing engine, **QuantLib only as an independent oracle** | Wrap QuantLib | Proves we understand the maths. The differential check is only meaningful if the implementations are independent | Ours is pure Python; QuantLib is C++ | Two independent implementations must agree to 1e-9 | QuantLib parity is checked on a sample per run (2,000), not every result |
 | **IEEE binary64 + `math.fsum`** | `Decimal` everywhere | Price/yield needs `pow` and root-finding; Decimal is ~100× slower and no more exact for those. Error budget < 1e-11 per 100 | Fast | fsum is exactly rounded and order-independent, so results are reproducible across machines | Presentation rounding only, via Decimal half-even |
 | **Stepwise discounting** at coupon frequency with ICMA reference periods | Single exponent t = ACT/365(settle, pay) | Matches street convention for ACT/ACT ICMA and matches QuantLib | Times precomputed once per (bond, settlement) | — | Other market quoting conventions (e.g. simple yield in the final period, Japanese simple yield) are not implemented and are rejected, not approximated |
-| Newton + **verified bisection** fallback | Brent | Newton converges in 3–6 steps; bisection on a verified bracket cannot fail when flows ≥ 0 | 68 µs per solve (QuantLib: 123 µs) | Residual is checked before any yield is returned | Not applicable to bonds with negative flows (rejected) |
+| Newton + **verified bisection** fallback | Brent | Newton converges in 3–6 steps; bisection on a verified bracket cannot fail when flows ≥ 0 | 53 µs per solve (QuantLib: 107 µs) | Residual is checked before any yield is returned | Not applicable to bonds with negative flows (rejected) |
 | Modular monolith + process pool | FastAPI + Postgres + Celery | The brief is a batch engine; services add failure modes without adding correctness | 1 process per core | Fewer moving parts | No HTTP API (CLI and stdin streaming instead) |
 | Zero curve, **linear in zero rate, no extrapolation** | Splines, extrapolation | Deterministic and matches QuantLib `ZeroCurve(Linear)` | O(log n) lookup | A bond beyond the curve gets CURVE_DOES_NOT_COVER, not a guess | Curve bootstrapping from instruments is out of scope |
 | Elasticity as a **separate** estimator | Folding demand into price | Fair value must not silently change with demand | 0.3 ms per fit | Refuses to estimate without enough data | Constant-elasticity model; synthetic history |
@@ -98,6 +98,7 @@ The differential test compared 130,000 random date pairs per day count and found
 |---|---|---|
 | Cash-flow dates follow the contractual schedule | V1, `schedule.py` | `test_schedule.py`, QuantLib date-for-date |
 | No cash flow beyond maturity | V1 | property test |
+| The fast schedule (only coupons still owed) equals the full one | `cash_flows_after`, V1 checks the flows actually used (none missing at the front) | `test_schedule.py` (6,000 random bond/settlement pairs, all conventions, dense holidays), `test_checker_catches_violations.py` (missing front coupon) |
 | Principal redemption per terms | V2 | property test, `test_checker_catches_violations.py` |
 | Clean + accrued = dirty | V3 | property test |
 | PV reconciles with sum of discounted flows | V4 (independent recomputation) | dashboard trace, mutation test |

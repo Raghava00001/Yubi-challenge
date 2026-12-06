@@ -38,7 +38,7 @@ from itertools import islice
 from pathlib import Path
 from typing import IO, Any
 
-from ..domain.schedule import cash_flows
+from ..domain.schedule import cash_flows, cash_flows_after
 from ..infra import strict_json
 from ..market.providers import MarketData
 from ..pricing.kernel import flow_times
@@ -241,6 +241,14 @@ def _account(br: BatchResult, s: dict, raw: dict | None, res: dict | None, reche
             br.showcase = (raw, res)
 
 
+def _clear_caches(market: MarketData | None) -> None:
+    cash_flows.cache_clear()
+    cash_flows_after.cache_clear()
+    flow_times.cache_clear()
+    if market is not None and market.snapshot is not None:
+        market.snapshot.curve._df_cache.clear()
+
+
 def _run_invariants(br: BatchResult, n_out: int, recheck: list, parity_pairs: list,
                     market: MarketData | None, cfg: EngineConfig) -> None:  # fmt: skip
     inv = br.invariants
@@ -248,8 +256,7 @@ def _run_invariants(br: BatchResult, n_out: int, recheck: list, parity_pairs: li
     inv["R2 unique ids"] = "ok"  # enforced inline: duplicates are converted to REJECTED
     inv["R3 verified"] = "ok" if br.status["INVARIANT_VIOLATION"] == 0 else "FAIL"
     t = time.perf_counter()
-    cash_flows.cache_clear()
-    flow_times.cache_clear()
+    _clear_caches(market)  # R4 must re-derive everything, so every cache goes
     _init(market, cfg)
     mism = sum(value_request(raw, market, cfg).get("manifest", {}).get("result_sha256") != h for raw, h in recheck)
     # a check that examined nothing is reported as skipped, never as passed

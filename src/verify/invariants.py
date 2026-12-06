@@ -5,7 +5,9 @@ withheld. A wrong price is worse than no price.
 
 Each invariant states the assumptions under which it applies:
 
-V1 schedule       accrual periods are contiguous from issue to maturity, payment dates
+V1 schedule       the flows used for this settlement are contiguous accrual periods ending
+                  at maturity, with none missing at the front (the first starts at issue,
+                  or the period before it was already paid by settlement); payment dates
                   never decrease, and no flow is paid after the adjusted maturity
 V2 redemption     exactly one redemption flow, at maturity, equal to face x redemption%
 V3 clean/dirty    clean + accrued = dirty (to 1e-9 per 100)
@@ -26,7 +28,7 @@ from datetime import date
 from itertools import pairwise
 
 from ..domain.instrument import BondSpec
-from ..domain.schedule import cash_flows
+from ..domain.schedule import cash_flows_after
 from ..pricing.kernel import FlowTimes, accrued_per100, dirty_price, npv_from_yield, per100
 
 TOL = 1e-9
@@ -45,18 +47,21 @@ def check_valuation(
 ) -> list[str]:
     """Return the list of violated invariants (empty = all hold)."""
     bad: list[str] = []
-    flows = cash_flows(bond)
+    flows = cash_flows_after(bond, settle)  # exactly the flows the price was built from
     coupons = [cf for cf in flows if cf.is_coupon]
     redemptions = [cf for cf in flows if not cf.is_coupon]
     adj_maturity = bond.calendar.adjust(bond.maturity_date, bond.payment_convention)
 
     # V1
     if coupons:
-        starts_ok = coupons[0].accrual_start == bond.issue_date and coupons[-1].accrual_end == bond.maturity_date
+        first = coupons[0].accrual_start
+        assert first is not None
+        none_missing = first == bond.issue_date or bond.calendar.adjust(first, bond.payment_convention) <= settle
+        ends_ok = coupons[-1].accrual_end == bond.maturity_date
         contiguous = all(a.accrual_end == b.accrual_start for a, b in pairwise(coupons))
         increasing = all(c.accrual_start < c.accrual_end for c in coupons)  # type: ignore[operator]
-        if not (starts_ok and contiguous and increasing):
-            bad.append("V1 schedule: accrual periods not contiguous from issue to maturity")
+        if not (none_missing and ends_ok and contiguous and increasing):
+            bad.append("V1 schedule: owed accrual periods not contiguous through maturity")
     if any(b.payment_date < a.payment_date for a, b in pairwise(flows)):
         bad.append("V1 schedule: payment dates decrease")
     if any(cf.payment_date > adj_maturity for cf in flows):

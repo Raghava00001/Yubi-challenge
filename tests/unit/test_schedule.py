@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date
 
 from src.domain.schedule import accrual_dates, accrued_amount, cash_flows, settlement_date
 from tests.conftest import bond
@@ -58,3 +58,51 @@ def test_accrued_is_zero_on_coupon_date_and_full_just_before():
     b = bond()
     assert accrued_amount(b, date(2024, 1, 15)) == 0.0
     assert accrued_amount(b, date(2024, 7, 14)) == 3.0 * 179 / 180
+
+
+def test_truncated_schedule_equals_the_full_one():
+    """cash_flows_after (the fast path) must give exactly the full schedule's future flows,
+    for every payment convention, dense holiday runs, stubs and EOM bonds."""
+    import random
+    from datetime import timedelta
+
+    from src.app.generator import random_bond
+    from src.domain.instrument import bond_from_dict
+    from src.domain.schedule import cash_flows, cash_flows_after
+
+    rng = random.Random(11)
+    pairs = 0
+    for i in range(1500):
+        val = date(1995, 1, 1) + timedelta(days=rng.randrange(12000))
+        s = random_bond(rng, i, val)
+        s["payment_convention"] = rng.choice(["Unadjusted", "Following", "ModifiedFollowing", "Preceding"])
+        if rng.random() < 0.3:
+            base = date.fromisoformat(s["issue_date"])
+            runs = [base + timedelta(days=rng.randrange(15000) + j) for _ in range(40) for j in range(rng.choice([1, 3, 9]))]
+            s["holidays"] = sorted({d.isoformat() for d in runs})
+        b = bond_from_dict(s)
+        full = cash_flows(b)
+        for _ in range(4):
+            st = b.issue_date + timedelta(days=rng.randrange((b.maturity_date - b.issue_date).days + 30))
+            assert cash_flows_after(b, st) == tuple(cf for cf in full if cf.payment_date > st), (s, st)
+            pairs += 1
+    assert pairs == 6000
+
+
+def test_r4_recheck_starts_from_empty_caches():
+    from datetime import datetime
+
+    from src.app.pipeline import _clear_caches
+    from src.domain.schedule import cash_flows, cash_flows_after
+    from src.market.curve import MarketSnapshot, ZeroCurve
+    from src.market.providers import OK, MarketData
+    from src.pricing.kernel import flow_times
+
+    curve = ZeroCurve(date(2024, 1, 15), (0.0, 30.0), (0.05, 0.05))
+    curve.df(date(2025, 1, 15))
+    md = MarketData(OK, MarketSnapshot("s", "primary", datetime(2024, 1, 15, tzinfo=UTC), curve, "x"))
+    b = bond()
+    flow_times(b, date(2024, 1, 17))
+    _clear_caches(md)
+    assert not curve._df_cache
+    assert cash_flows.cache_info().currsize == cash_flows_after.cache_info().currsize == flow_times.cache_info().currsize == 0

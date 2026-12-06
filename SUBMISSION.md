@@ -17,7 +17,7 @@ Value fixed-rate bonds from term sheets and market data (day counts, schedules, 
 **Key trade-off:** a from-scratch engine verified *differentially* against QuantLib, rather than wrapping it. Independent implementations agreeing to 1e-12 is evidence.
 
 ## 3. User Interface
-CLI summary; `price` prints a calculation trace; static `dashboard.html` shows invariants, QuantLib parity, provenance, a worked valuation with its cash-flow trace, and elasticity CIs.
+CLI summary; `price` prints a calculation trace; `dashboard.html` shows invariants, QuantLib parity, provenance, a worked valuation and elasticity CIs.
 
 ## 4. System Architecture & Technical Approach
 - **Conventions:** ACT/360, ACT/365F, 30/360 Bond Basis and US, 30E/360, ACT/ACT ISDA and ICMA, each a separate algorithm; ambiguous names like "30/360" are refused.
@@ -30,23 +30,23 @@ CLI summary; `price` prints a calculation trace; static `dashboard.html` shows i
 - **Security:** strict JSON parser, range-checked CLI, signed output hashes with `verify`, non-root network-less container.
 
 ## 5. Invariants, Concurrency & Edge Conditions
-- **Per valuation:** V1 contiguous schedule, no flow after maturity; V2 one correct redemption; V3 clean + accrued = dirty; V4 price equals independently recomputed discounted flows; V5 price strictly decreasing in yield (flows ≥ 0); V6 accrued within [0, next coupon], or [−next coupon, 0] ex-coupon; V7 solved yield reproduces the quote.
+- **Per valuation:** V1 owed flows contiguous to maturity, none after it; V2 one correct redemption; V3 clean + accrued = dirty; V4 price equals independently recomputed discounted flows; V5 price strictly decreasing in yield (flows ≥ 0); V6 accrued within [0, next coupon], or [−next coupon, 0] ex-coupon; V7 solved yield reproduces the quote.
 - **Per run:** R1 exactly-once; R2 unique ids; R3 verified; R4 deterministic re-check; R5 adversarial requests rejected; R6 QuantLib parity.
 
-218 tests (95% coverage): golden, property-based, metamorphic, QuantLib differential (incl. ex-coupon), leap years, stubs, extreme yields, request and market-file fuzzing, worker kills, and checker mutation tests.
+221 tests (95% coverage): golden, property-based, metamorphic, QuantLib differential (incl. ex-coupon), leap years, stubs, extreme yields, request and market-file fuzzing, worker kills, and checker mutation tests.
 
 ## 6. Empirical Benchmarks
 2 vCPU, Python 3.13, seed 42; synthetic requests across all conventions, 2% adversarial.
-- **100k valuations:** 31.9 s on 2 workers (3,136/s), 59.5 s on 1 (1,682/s); ±8% between runs.
-- **Cost model:** ≈ 230 µs + 9 µs per cash flow.
+- **100k valuations:** 23.7 s on 2 workers (4,229/s), 46.0 s on 1 (2,173/s); ±8% between runs.
+- **Cost model:** ≈ 159 µs + 6.6 µs per cash flow; profiling made it 35% faster with bit-identical results.
 - **QuantLib parity (2,000/run):** clean 2e-12, accrued 1e-14, duration 2e-13, convexity 1e-11, curve 1e-12.
 - **Day counts:** 0.0 difference on 130k date pairs each.
-- **Solver:** 0 failures in 5,000 random cases; 68 µs per solve (QuantLib: 123 µs).
+- **Solver:** 0 failures in 5,000 random cases; 53 µs per solve (QuantLib: 107 µs).
 - **Elasticity:** 95% CI coverage 94.6% over 500 simulations.
 
 ## 7. Trade-off Analysis & Scalability Limits
 - **Scope:** fixed-rate bullets. Floaters, amortisers, callables and long stubs are rejected, not approximated.
-- **At 10× (1M measured):** 2,848/s; parent memory 286 MB, growing only with the seen-id set. Next: partition by bond, compile the per-flow loop.
+- **At 10× (1M measured):** 4,108/s; parent memory 291 MB, growing only with the seen-id set. Next: partition by bond, compile the per-flow loop.
 
 ## 8. AI Assistance Audit Log
 Tool: Claude (Anthropic) for code, tests and docs, reviewed and directed by me. Flaws it introduced, caught by testing or review:
@@ -55,4 +55,4 @@ Tool: Claude (Anthropic) for code, tests and docs, reviewed and directed by me. 
 3. **Implied yields weren't bounds-checked:** a near-maturity bond quoted at 60 implied 10¹⁰ %; V5 withheld it.
 4. **Its process pool could hang forever** if a worker died mid-send (an end-to-end kill test hung 3/3). Replaced; tests kill and stall workers.
 5. **Hostile input crashed it:** `face: 10^400`, `frequency: 2.0`, `day_count: []`, a market file dated 9999, `--max-age-hours nan`, extreme prices on century monthly bonds (solver overflow). Found by probes and fuzzing; all regression-tested.
-6. **Overclaims:** "byte-identical" output (latency differs), a documented rounding function never called, and run checks saying "ok" after examining nothing. Corrected.
+6. **Overclaims:** "byte-identical" output, an unused documented rounding function, and checks reporting "ok" after examining nothing. Corrected.

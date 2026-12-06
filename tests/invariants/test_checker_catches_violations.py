@@ -57,20 +57,29 @@ def test_solver_residual_is_checked():
 
 def test_corrupted_schedule_is_caught(monkeypatch):
     b, _st, ft, y, clean, dirty, acc = _good()
-    real = schedule.cash_flows(b)
+    real = schedule.cash_flows_after(b, ST)
     gap = list(real)
     gap[3] = replace(gap[3], accrual_start=date(1999, 1, 1))  # non-contiguous accrual
     gap[-1] = replace(gap[-1], amount=99.0)  # wrong redemption
-    monkeypatch.setattr("src.verify.invariants.cash_flows", lambda _b: tuple(gap))
+    monkeypatch.setattr("src.verify.invariants.cash_flows_after", lambda _b, _s: tuple(gap))
     out = check_valuation(b, ST, ft, y, clean, dirty, acc)
     assert any(x.startswith("V1") for x in out) and any(x.startswith("V2") for x in out)
 
 
 def test_flow_after_maturity_and_decreasing_dates_are_caught(monkeypatch):
     b, _st, ft, y, clean, dirty, acc = _good()
-    real = list(schedule.cash_flows(b))
+    real = list(schedule.cash_flows_after(b, ST))
     real[2], real[3] = real[3], real[2]  # payment dates out of order
     real.append(replace(real[-1], payment_date=date(2040, 1, 1)))  # paid after maturity
-    monkeypatch.setattr("src.verify.invariants.cash_flows", lambda _b: tuple(real))
+    monkeypatch.setattr("src.verify.invariants.cash_flows_after", lambda _b, _s: tuple(real))
     out = " ".join(check_valuation(b, ST, ft, y, clean, dirty, acc))
     assert "payment dates decrease" in out and "after maturity" in out
+
+
+def test_missing_front_coupon_is_caught(monkeypatch):
+    """V1 checks the flows actually used: dropping the coupon the buyer is owed next must fail."""
+    b, _st, ft, y, clean, dirty, acc = _good()
+    real = schedule.cash_flows_after(b, ST)
+    monkeypatch.setattr("src.verify.invariants.cash_flows_after", lambda _b, _s: tuple(real[1:]))
+    out = " ".join(check_valuation(b, ST, ft, y, clean, dirty, acc))
+    assert "V1" in out

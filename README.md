@@ -3,7 +3,7 @@
 **Yubi Engineering Campus Challenge, Problem 1.** A deterministic, high-throughput engine that values fixed-rate bonds from term sheets and market data. It handles seven day-count conventions, real cash-flow schedules (stubs, end-of-month, holidays), clean/dirty prices, yields, risk, curve fair value and price elasticity of demand. Every valuation is verified before it is released and carries a reproducibility hash.
 
 ```
-make run      # build the image, generate 100k valuation requests, value, verify, report (~35 s on 2 vCPU, plus image build)
+make run      # build the image, generate 100k valuation requests, value, verify, report (~27 s on 2 vCPU, plus image build)
 ```
 
 **What makes it trustworthy:**
@@ -13,10 +13,10 @@ make run      # build the image, generate 100k valuation requests, value, verify
 - **Every result is checked** by invariants V1–V7. A result that fails is withheld, never returned.
 - **No silent guessing.** Ambiguous conventions, stale market data, unreachable prices and curve extrapolation are all refused explicitly, with a reason.
 - **Record dates (ex-coupon periods)** as on UK gilts and Indian G-secs: the coupon leaves the buyer's flows and accrued turns negative, matched to QuantLib's `exCouponPeriod` across all 7 day counts and 4 frequencies.
-- **Measured, reproducible runs.** 100k valuations in about 31–35 s on 2 vCPU (plus ~3 s data generation). Results are identical for any worker count (only the measured `latency_us` field differs), proven by a `results_digest` in `report.json`; `verify` re-hashes a run's files to detect later edits.
+- **Measured, reproducible runs.** 100k valuations in about 24 s on 2 vCPU (4,229/s; 1M at 4,108/s), plus ~3 s data generation. A profile-guided pass made it 35% faster with all 100,000 results bit-identical. Results are identical for any worker count (only the measured `latency_us` field differs), proven by a `results_digest` in `report.json`; `verify` re-hashes a run's files to detect later edits.
 - **Hostile input is rejected, not crashed on.** A strict JSON parser refuses NaN, Infinity and integers over 15 digits; fuzz tests push mutated requests (1,500 cases) and market files (800) through the engine and allow zero internal errors; every command-line argument is range-checked.
 - **A dying worker can't hang a run.** Workers have private pipes and a watchdog; tests kill one mid-send, stall one, and kill one repeatedly, and the output still matches an undisturbed run.
-- **Tests:** 218 tests (unit, golden, property-based, metamorphic, differential, fuzz, architecture, system and fault-injection) at 95% line coverage; the worker loop runs in child processes, which coverage does not count. ruff and mypy are clean.
+- **Tests:** 221 tests (unit, golden, property-based, metamorphic, differential, fuzz, architecture, system and fault-injection) at 95% line coverage; the worker loop runs in child processes, which coverage does not count. ruff and mypy are clean.
 
 ## How a request flows
 
